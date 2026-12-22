@@ -1,0 +1,37 @@
+# GEMINI.md — Router Agen Lokal `apps-adm-medic`
+
+Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAINTS.md`. Baca keduanya sebelum menulis kode.
+
+## Aturan Teknis & Klinis (`.agent/rules/`)
+
+- **Standar Rust & TDD:** `.agent/rules/rust-standards.md`
+- **Keselamatan Klinis & Proteksi PHI:** `.agent/rules/clinical-safety.md`
+
+## Routing Agentic Workflow (`.agent/workflows/`)
+
+- **Eksekusi 1 tugas vertical slice (TDD):** `.agent/workflows/build-slice.md` (`/build-slice`)
+- **Perbaikan error build/borrow checker:** `.agent/workflows/rust-fix.md` (`/rust-fix`)
+- **Review diff 3 sumbu + Clinical/PHI:** `.agent/workflows/review-diff.md` (`/review-diff`)
+- **Verifikasi gate penuh sebelum klaim selesai:** `.agent/workflows/verify.md` (`/verify`)
+- **Simpan status sesi sebelum pindah/compact:** `.agent/workflows/handoff.md` (`/handoff`)
+
+## Peta Skill Lokal (`.agent/skills/`)
+
+- **Indeks & Trigger Skill (46 skill):** Baca `.agent/SKILL_MAP.md` untuk memilih 1–2 skill relevan (Rust + EMR/PHI + UI/A11y + DB/Security) dan abaikan skill yang masuk daftar *Diabaikan untuk V1*.
+
+## Spesialis Sub-Agent (`.agent/agents/`)
+
+- `rust-backend.md` — Axum, SQLx SQLite WAL, FEFO, RBAC, Argon2id, CSRF, integration tests.
+- `clinical-ui.md` — Askama, `app.css`/`print.css`, HTMX lokal, UX ramah awam, cetak thermal/A4.
+- `rust-build-resolver.md` — Perbaikan bedah error `cargo check`, clippy, dan borrow checker.
+- `database-reviewer.md` — Audit skema SQLite WAL, migrasi forward-only, indeks, & transaksi `BEGIN IMMEDIATE`.
+- `silent-failure-hunter.md` — Memburu error tertelan (`let _ =`, `.ok()`), validasi diam-diam, & partial failure.
+- `a11y-architect.md` — Audit WCAG AA, target klik 44px, navigasi keyboard, & bahasa awam.
+- `e2e-runner.md` — Uji browser nyata (Playwright/manual) untuk 5 tahap klinik, cetak, & nol CDN.
+- `qa-auditor.md` — Audit akhir keselamatan klinis/PHI, RBAC `403`, kualitas Rust, & Floor Guard.
+- `lan-release.md` — `rust-embed`, backup `VACUUM INTO`, single `.exe` Windows, & panduan LAN.
+
+## Efisiensi Konteks & Terminal
+
+- Muat hanya 1 bagian dokumen `docs/` dan 1–2 skill yang relevan dengan tugas aktif di `tasks/todo.md`.
+- Jika `rtk` tersedia di terminal, gunakan untuk meringkas output `cargo` / `git` yang panjang; jika `graphify` / `codegraph` sudah terindeks, query graf dulu sebelum scan folder mentah.

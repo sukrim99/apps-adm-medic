@@ -1,0 +1,135 @@
+# Arsitektur Teknis — `apps-adm-medic` V1
+
+## 1. Gambaran Umum Arsitektur
+
+`apps-adm-medic` dirancang sebagai **monolit modular tunggal (single binary)** berbahasa **Rust** yang melayani HTML server-side dan fragmen interaktif HTMX melalui jaringan lokal (LAN) dengan penyimpanan **SQLite**.
+
+```text
+[Browser PC Jadul / Tablet / HP di WiFi Klinik]
+        │  HTTP (HTML + HTMX + CSS lokal, tanpa CDN)
+        ▼
+┌──────────────────────────────────────────────────────────┐
+│                apps-adm-medic.exe (Rust)                 │
+│  ┌──────────────┐  ┌───────────────┐  ┌───────────────┐  │
+│  │ Axum Router  │─▶│ Middleware    │─▶│ Domain Modules│  │
+│  │ & Static     │  │ Auth/RBAC/CSRF│  │ (7 modules)   │  │
+│  │ (rust-embed) │  └───────────────┘  └───────┬───────┘  │
+│  └──────────────┘                             │          │
+│                                               ▼          │
+│                                       ┌───────────────┐  │
+│                                       │ SQLite (sqlx) │  │
+│                                       │ WAL Mode      │  │
+│                                       └───────┬───────┘  │
+└───────────────────────────────────────────────┼──────────┘
+                                                ▼
+                      data/clinic.db  +  backups/clinic-YYYYMMDD.db
+```
+
+## 2. Pemilihan Tech Stack & Alasan
+
+| Komponen | Pilihan Crate / Teknologi | Alasan |
+|---|---|---|
+| Bahasa | Rust (Edition 2021+, stable) | Binary tunggal kecil, konsumsi RAM sangat rendah (~15–30 MB), aman memori, nol runtime dependency di PC klinik. |
+| HTTP Server | `axum` + `tokio` + `tower-http` | Idiomatik, cepat, middleware RBAC/logging/timeout bersih dan mudah diuji. |
+| Template HTML | `askama` (compile-time checked) | Tipe template dicek saat kompilasi (zero runtime template error), rendering sangat cepat untuk PC jadul. |
+| Interaktivitas | `htmx` (file lokal di-embed) | Pencarian pasien real-time, tambah baris resep, dan refresh antrean tanpa SPA berat atau build pipeline Node.js. |
+| Aset Statis | `rust-embed` | Menyematkan seluruh file CSS, HTMX, dan ikon SVG ke dalam 1 file `.exe`. |
+| Database | `sqlx` (SQLite, `runtime-tokio`) | 1 file database lokal, migrasi otomatis saat startup via `sqlx::migrate!()`, query terparameterisasi. |
+| Password Hash | `argon2` + `rand` | Standar industri tahan brute-force untuk kredensial lokal. |
+| Ekspor Excel/CSV | `rust_xlsxwriter` + `csv` | Generate `.xlsx` native murni di Rust tanpa butuh Microsoft Excel terpasang di server. |
+| Logging & Waktu | `tracing` + `tracing-subscriber` + `chrono` (WIB/lokal) | Log terstruktur ke file & konsol; format tanggal/jam Indonesia konsisten. |
+| Konfigurasi | `dotenvy` / file `config.toml` opsional | Default zero-config (langsung jalan saat diklik dua kali), tetap bisa dikustomisasi port/path-nya. |
+
+## 3. Struktur Direktori Repositori
+
+```text
+apps-adm-medic/
+├── AGENTS.md                  # Panduan utama AI coding agent
+├── Cargo.toml
+├── Cargo.lock
+├── docs/
+│   ├── intent/apps-adm-medic.md
+│   ├── PRD.md
+│   ├── ARCHITECTURE.md
+│   ├── DATA_MODEL.md
+│   └── UI_UX_SPEC.md
+├── tasks/
+│   ├── plan.md                # Peta rencana implementasi bertahap
+│   └── todo.md                # Checklist tugas aktif per vertical slice
+├── migrations/                # Migrasi SQLite berurutan (0001_init.sql, dst.)
+├── static/                    # Di-embed ke binary via rust-embed
+│   ├── css/
+│   │   ├── app.css            # Design tokens & komponen modern ringan
+│   │   └── print.css          # Layout cetak struk thermal 58/80mm & surat A4
+│   └── js/
+│       └── htmx.min.js        # Lokal, tanpa CDN
+├── templates/                 # Template HTML Askama
+│   ├── layouts/base.html
+│   ├── partials/              # Fragmen HTMX (tabel antrean, baris resep, toast)
+│   ├── auth/
+│   ├── patients/
+│   ├── vitals/
+│   ├── emr/
+│   ├── pharmacy/
+│   ├── billing/
+│   ├── letters/
+│   └── reports/
+├── src/
+│   ├── main.rs                # Entrypoint: init DB, migrasi, backup job, start server
+│   ├── config.rs              # Konfigurasi port, host LAN, path data & backup
+│   ├── db.rs                  # Pool SQLite (WAL, foreign_keys=ON, busy_timeout)
+│   ├── error.rs               # AppError terpusat (HTML/HTMX friendly)
+│   ├── web/                   # Middleware auth, RBAC guard, CSRF, embedded static
+│   └── modules/               # 7 modul domain sesuai Capability Map
+│       ├── core_auth/
+│       ├── patients_queue/
+│       ├── vitals_triage/
+│       ├── emr_rx/
+│       ├── pharmacy_stock/
+│       ├── billing_print/
+│       └── reports_backup/
+└── tests/                     # Test integrasi end-to-end dengan SQLite in-memory
+```
+
+## 4. Konfigurasi SQLite & Keandalan Data
+
+Setiap koneksi SQLite wajib mengaktifkan pragma berikut saat inisialisasi pool:
+- `PRAGMA journal_mode = WAL;` — memungkinkan baca bersamaan oleh 4 role (Resepsionis, Asisten, Dokter, Admin) tanpa saling blokir.
+- `PRAGMA foreign_keys = ON;` — menjamin integritas relasi.
+- `PRAGMA busy_timeout = 5000;` — mencegah error `database is locked` saat ada tulis bersamaan.
+- `PRAGMA synchronous = NORMAL;` — keseimbangan aman & cepat pada mode WAL.
+
+**Backup Otomatis:**
+- Background task di `tokio::spawn` menjalankan `VACUUM INTO 'backups/clinic-YYYYMMDD.db'` sekali setiap hari (dan tersedia tombol "Backup Sekarang" di menu Admin).
+- Retensi default: simpan 30 file backup harian terakhir secara otomatis agar disk tidak penuh.
+
+## 5. Pengoperasian di Jaringan LAN Klinik
+
+1. Server bind ke `0.0.0.0:8080` (port bisa diubah di `config.toml` atau env `APP_PORT`).
+2. Saat `apps-adm-medic.exe` dijalankan di PC server klinik:
+   - Membuat folder `data/` dan `backups/` jika belum ada.
+   - Menjalankan migrasi SQLite otomatis.
+   - Jika belum ada user di database, menampilkan halaman **Setup Awal** di browser untuk membuat akun Admin pertama & profil klinik (nama klinik, alamat, SIP dokter).
+   - Menampilkan alamat IP LAN lokal di jendela konsol (mis. `<IP-LAN-PC>:8080`) agar perangkat lain di WiFi yang sama tinggal membuka alamat tersebut di browser.
+3. Di Windows Firewall, cukup izinkan port `8080` untuk jaringan **Private (LAN)**.
+
+## 6. Keamanan & Kontrol Akses
+
+- **Autentikasi:** Session token acak 32-byte disimpan di tabel `sessions` (hash SHA-256) dan dikirim via cookie `HttpOnly; SameSite=Lax; Path=/`. Masa berlaku sesi default 12 jam (1 shift kerja).
+- **RBAC Server-Side:** Setiap handler dilindungi extractor/middleware role (mis. `RequireRole([Role::Doctor])`). Menyembunyikan tombol di UI hanyalah kenyamanan visual, bukan mekanisme keamanan.
+- **Proteksi CSRF:** Token CSRF per sesi disisipkan pada form POST/PUT/DELETE dan header `HX-Headers` untuk permintaan HTMX.
+- **Audit Trail:** Aksi sensitif (login gagal/berhasil, buat/revisi rekam medis, penyesuaian stok obat, pembatalan kunjungan, transaksi pembayaran, perubahan user) dicatat ke `audit_logs`.
+
+## 7. Cetak Dokumen & Ekspor
+
+- **Cetak Struk & Surat:** Menggunakan halaman HTML khusus cetak dengan `@media print` di `static/css/print.css`:
+  - Mode **Thermal 58mm / 80mm** (`@page { size: 80mm auto; margin: 2mm; }`).
+  - Mode **Surat Medis A4 / A5** (kop klinik otomatis dari `clinic_settings`, nomor surat otomatis, tempat tanda tangan + SIP dokter).
+  - Tidak perlu driver printer khusus di server karena dicetak langsung dari dialog print browser klien (`window.print()`).
+- **Ekspor Data:** Endpoint `/reports/export?type=visits|revenue|stock&format=xlsx|csv` menghasilkan file langsung di memori dengan header `Content-Disposition: attachment`.
+
+## 8. Strategi Pengujian
+
+- **Unit Test:** Logika murni (penomoran RM & antrean, alokasi potong stok FEFO, kalkulasi diskon/kembalian kasir, validasi transisi status kunjungan).
+- **Integration Test (`tests/`):** Menjalankan router Axum terhadap SQLite in-memory (`sqlite::memory:`) untuk menguji alur lengkap 5 tahap, penolakan RBAC (`403`), stok tidak cukup, dan integritas transaksi.
+- **Verification Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, dan `cargo test` wajib lulus sebelum setiap checkpoint.
