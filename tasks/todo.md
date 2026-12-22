@@ -100,26 +100,26 @@
 - **Scope:** Small-Medium (3–4 file) | **Depends on:** Task 7
 - **Files:** `src/modules/billing_print/letters.rs`, `templates/letters/`, `tests/letters.rs`
 - **Acceptance:**
-  - [ ] Dokter dapat membuat 3 jenis surat dengan nomor surat otomatis; Resepsionis/Asisten/Dokter dapat mencetaknya.
-  - [ ] Layout cetak A4/A5 rapi dengan kop klinik dan blok tanda tangan + SIP dokter.
+  - [x] Dokter dapat membuat 3 jenis surat dengan nomor surat otomatis; Resepsionis/Asisten/Dokter dapat mencetaknya.
+  - [x] Layout cetak A4/A5 rapi dengan kop klinik dan blok tanda tangan + SIP dokter.
 - **Verify:** `cargo test --test letters` + uji print preview A4.
 
 ### Task 11: Laporan Harian/Bulanan & Ekspor Excel (`.xlsx`) / CSV
 - **Scope:** Medium (4 file) | **Depends on:** Task 5, Task 9
 - **Files:** `src/modules/reports_backup/reports.rs`, `src/modules/reports_backup/export.rs`, `templates/reports/`, `tests/reports.rs`
 - **Acceptance:**
-  - [ ] Filter rentang tanggal untuk laporan kunjungan, omzet per metode bayar, dan stok kritis/kedaluwarsa.
-  - [ ] Unduhan `.xlsx` (`rust_xlsxwriter`) dan `.csv` valid dan terbuka rapi di Excel.
+  - [x] Filter rentang tanggal untuk laporan kunjungan, omzet per metode bayar, dan stok kritis/kedaluwarsa.
+  - [x] Unduhan `.xlsx` (`rust_xlsxwriter`) dan `.csv` valid dan terbuka rapi di Excel.
 - **Verify:** `cargo test --test reports`.
 
 ### Task 12: Auto-Backup Harian SQLite & Build Rilis Single `.exe` LAN
 - **Scope:** Small-Medium (3–4 file) | **Depends on:** Task 11
 - **Files:** `src/modules/reports_backup/backup.rs`, `src/main.rs`, `README.md`
 - **Acceptance:**
-  - [ ] Background task harian menjalankan `VACUUM INTO backups/clinic-YYYYMMDD.db` dengan retensi 30 hari + tombol "Backup Sekarang" untuk Admin.
-  - [ ] Startup menampilkan alamat IP LAN lokal di konsol; `cargo build --release` menghasilkan single `.exe` mandiri.
-  - [ ] `README.md` memuat panduan instalasi 3 langkah di PC klinik & pengaturan Windows Firewall LAN.
+  - [x] Background task harian menjalankan `VACUUM INTO backups/clinic-YYYYMMDD.db` dengan retensi 30 hari + tombol "Backup Sekarang" untuk Admin.
+  - [x] Startup menampilkan alamat IP LAN lokal di konsol; `cargo build --release` menghasilkan single `.exe` mandiri.
+  - [x] `README.md` memuat panduan instalasi 3 langkah di PC klinik & pengaturan Windows Firewall LAN.
 - **Verify:** `cargo build --release`, jalankan `.exe` di folder terpisah tanpa internet, akses dari browser lokal/LAN.
 
 ### Checkpoint 3: Rilis V1
-- [ ] Semua acceptance criteria di `docs/PRD.md` terverifikasi dan seluruh test suite hijau.
+- [x] Semua acceptance criteria di `docs/PRD.md` terverifikasi dan seluruh test suite hijau.

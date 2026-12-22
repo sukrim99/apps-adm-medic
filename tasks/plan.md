@@ -33,9 +33,9 @@ Pembangunan `apps-adm-medic` V1 dilakukan secara **vertical slice** dalam 3 fase
 **Checkpoint 2 (Alur Inti End-to-End):** Satu pasien dapat melewati seluruh 5 tahap (`REGISTERED` → `PAID`) lintas 4 akun role dengan transaksi atomik dan cetak struk rapi.
 
 ### Fase 3: Surat Medis, Laporan, Backup & Rilis LAN (`billing-print`, `reports-backup`)
-- [ ] Task 10: Penerbitan & Cetak Surat Keterangan Sakit, Surat Sehat, dan Surat Rujukan (A4/A5)
-- [ ] Task 11: Laporan Harian/Bulanan (Kunjungan, Pemasukan, Stok) + Ekspor Excel (`.xlsx`) & CSV
-- [ ] Task 12: Backup Otomatis Harian SQLite (`VACUUM INTO`), Tombol Backup Manual, & Build Rilis Single `.exe` + Panduan LAN
+- [x] Task 10: Penerbitan & Cetak Surat Keterangan Sakit, Surat Sehat, dan Surat Rujukan (A4/A5)
+- [x] Task 11: Laporan Harian/Bulanan (Kunjungan, Pemasukan, Stok) + Ekspor Excel (`.xlsx`) & CSV
+- [x] Task 12: Backup Otomatis Harian SQLite (`VACUUM INTO`), Tombol Backup Manual, & Build Rilis Single `.exe` + Panduan LAN
 
 **Checkpoint 3 (Siap Pakai V1):** Semua kriteria keberhasilan di `docs/PRD.md` terpenuhi, uji offline di jaringan LAN/browser perangkat lama berhasil, binary rilis `.exe` siap dijalankan.
 
