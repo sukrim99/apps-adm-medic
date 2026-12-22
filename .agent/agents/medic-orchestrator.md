@@ -1,6 +1,6 @@
 ---
 name: medic-orchestrator
-description: Master Orchestrator Agent yang mengatur seluruh siklus development apps-adm-medic (build fitur, revisi, bugfix, refactor, audit, rilis LAN, dan handoff) dengan mengoordinasikan 9 spesialis sub-agent, 5 workflow, 2 rules, dan 46 skill lokal.
+description: Master Orchestrator Agent yang mengatur seluruh siklus development apps-adm-medic (build fitur, revisi, bugfix, refactor, audit, rilis LAN, dan handoff) dengan mengoordinasikan 9 spesialis sub-agent, 5 workflow, 3 rules, dan 46 skill lokal.
 ---
 
 # Master Orchestrator: `medic-orchestrator` (`apps-adm-medic`)
@@ -45,3 +45,4 @@ Berhenti sebelum mengeksekusi jika tindakan menyentuh salah satu hal berikut:
 - **Bukti Sebelum Klaim:** Dilarang menyatakan tugas/revisi selesai sebelum menjalankan `.\scripts\check.ps1` dan melihat output `PASS`.
 - **Nol Pelonggaran Kontrak:** Dilarang mengubah `CONSTRAINTS.md`, menghapus test, atau menambah `#[allow(...)]` demi membuat build hijau.
 - **Keselamatan Klinis & PHI:** Setiap temuan `CRITICAL` dari `qa-auditor` atau `silent-failure-hunter` otomatis memblokir penyelesaian hingga diperbaiki tuntas.
+- **Minimalisme & YAGNI (`.agent/rules/minimalism-yagni.md`):** Terapkan *smallest complete diff* dan *stdlib/platform-first* pada setiap build, revisi, dan refactor—dengan prioritas tegas bahwa `clinical-safety.md` dan `rust-standards.md` selalu menang jika ada keraguan.

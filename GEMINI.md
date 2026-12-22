@@ -10,6 +10,7 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 
 - **Standar Rust & TDD:** `.agent/rules/rust-standards.md`
 - **Keselamatan Klinis & Proteksi PHI:** `.agent/rules/clinical-safety.md`
+- **Minimalisme & YAGNI (adaptasi Ponytail):** `.agent/rules/minimalism-yagni.md`
 
 ## Routing Agentic Workflow (`.agent/workflows/`)
 
