@@ -1,0 +1,55 @@
+{% extends "layouts/base.html" %}
+{% block title %}Ruang Dokter — Antrean Pemeriksaan{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Ruang Dokter</h1>
+    <p class="page-subtitle">Pilih pasien yang menunggu pemeriksaan medis atau sedang ditangani hari ini.</p>
+  </div>
+  <a class="btn btn-secondary" href="/">Kembali ke Beranda</a>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Daftar Pasien Siap Diperiksa</h2>
+  {% if items.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada pasien dalam antrean dokter</p>
+    <p class="page-subtitle">Pasien akan tampil di sini setelah menyelesaikan pemeriksaan awal oleh asisten.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Antrean</th>
+          <th scope="col">Pasien</th>
+          <th scope="col">Keluhan Awal</th>
+          <th scope="col">Status</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><span class="badge badge-brand">{{ item.queue_number }}</span></td>
+          <td>
+            <strong>{{ item.patient_name }}</strong>
+            {% if item.has_allergies %}
+            <span class="badge badge-danger">Alergi</span>
+            {% endif %}
+            <br>
+            <span class="text-muted">{{ item.rm_number }}</span>
+          </td>
+          <td>{{ item.chief_complaint }}</td>
+          <td><span class="badge {{ item.badge_class }}">{{ item.status_label }}</span></td>
+          <td>
+            <a class="btn btn-primary" href="/emr/{{ item.visit_id }}">{{ item.action_label }}</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

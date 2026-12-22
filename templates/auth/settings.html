@@ -1,0 +1,64 @@
+{% extends "layouts/base.html" %}
+{% block title %}Profil Klinik{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Profil Klinik</h1>
+    <p class="page-subtitle">Informasi yang ditampilkan pada kop surat medis dan struk pembayaran.</p>
+  </div>
+</div>
+
+<section class="card">
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  {% if !can_edit %}
+  <div class="alert alert-info">Mode baca saja. Hanya Admin yang dapat mengubah profil klinik.</div>
+  {% endif %}
+
+  <form method="post" action="/admin/settings">
+    {% if can_edit %}
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    {% endif %}
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="clinic_name">Nama Klinik</label>
+        <input id="clinic_name" name="clinic_name" type="text" required value="{{ clinic_name }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="doctor_name">Nama Dokter</label>
+        <input id="doctor_name" name="doctor_name" type="text" required value="{{ doctor_name }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="doctor_sip">Nomor SIP</label>
+        <input id="doctor_sip" name="doctor_sip" type="text" value="{{ doctor_sip }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="phone">Nomor Telepon</label>
+        <input id="phone" name="phone" type="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group span-2">
+        <label for="address">Alamat</label>
+        <input id="address" name="address" type="text" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="receipt_footer">Catatan Bawah Struk</label>
+        <input id="receipt_footer" name="receipt_footer" type="text" value="{{ receipt_footer }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="thermal_width_mm">Lebar Kertas Thermal</label>
+        <select id="thermal_width_mm" name="thermal_width_mm"{% if !can_edit %} disabled{% endif %}>
+          <option value="80"{% if thermal_width_mm == 80 %} selected{% endif %}>80 mm</option>
+          <option value="58"{% if thermal_width_mm == 58 %} selected{% endif %}>58 mm</option>
+        </select>
+      </div>
+    </div>
+    {% if can_edit %}
+    <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+    {% endif %}
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,182 @@
+{% extends "layouts/base.html" %}
+{% block title %}Pemeriksaan Dokter — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <p class="page-subtitle">{{ rm_number }} &bull; {{ gender_label }} &bull; Lahir {{ birth_date }} &bull; Kunjungan {{ visit_date }}</p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-secondary" href="/letters/visit/{{ visit_id }}">Buat Surat (Sakit / Sehat / Rujukan)</a>
+    <a class="btn btn-secondary" href="/emr">Kembali ke Antrean Dokter</a>
+  </div>
+</div>
+
+<div class="emr-layout">
+  <div class="emr-main">
+    {% match form_error %}
+    {% when Some with (msg) %}
+    <div class="alert alert-danger" role="alert">{{ msg }}</div>
+    {% when None %}
+    {% endmatch %}
+
+    {% if revision_count > 0 %}
+    <div class="alert alert-info" role="status">
+      Catatan sebelumnya tersimpan ({{ revision_count }} revisi). Menyimpan lagi akan menambahkan revisi baru tanpa menghapus riwayat lama.
+    </div>
+    {% endif %}
+
+    <form method="post" action="/emr/{{ visit_id }}">
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+
+      <section class="card">
+        <h2 class="card-title">Catatan Pemeriksaan (SOAP)</h2>
+        <div class="form-group">
+          <label for="subjective">Keluhan &amp; Anamnesis (S — Subjektif)</label>
+          <textarea id="subjective" name="subjective" placeholder="Keluhan utama, lama gejala, riwayat penyakit terkait">{{ subjective }}</textarea>
+        </div>
+        <div class="form-group">
+          <label for="objective">Temuan Pemeriksaan Fisik (O — Objektif)</label>
+          <textarea id="objective" name="objective" placeholder="Hasil pemeriksaan fisik dan kondisi umum pasien">{{ objective }}</textarea>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="assessment">Diagnosis (A — Asesmen)</label>
+            <input id="assessment" name="assessment" type="text" value="{{ assessment }}" placeholder="Contoh: Demam akut / ISPA ringan" required>
+          </div>
+          <div class="form-group">
+            <label for="icd10_code">Kode ICD-10 (Opsional)</label>
+            <input id="icd10_code" name="icd10_code" type="text" value="{{ icd10_code }}" placeholder="Contoh: J06.9">
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="plan">Rencana Terapi &amp; Edukasi (P — Plan)</label>
+          <textarea id="plan" name="plan" placeholder="Saran istirahat, kontrol ulang, instruksi minum obat">{{ plan }}</textarea>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Tindakan &amp; Jasa Medis</h2>
+        {% if tariffs.is_empty() %}
+        <p class="text-muted">Belum ada daftar tarif tindakan aktif.</p>
+        {% else %}
+        <div class="check-list">
+          {% for t in tariffs %}
+          <label class="check-item" for="tariff_{{ t.id }}">
+            <input id="tariff_{{ t.id }}" type="checkbox" name="service_tariff_id" value="{{ t.id }}"{% if t.selected %} checked{% endif %}>
+            <span>
+              <strong>{{ t.name }}</strong><br>
+              <span class="text-muted">{{ t.price_label }}</span>
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="card">
+        <div class="toolbar">
+          <h2 class="card-title">Resep Obat</h2>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            hx-get="/emr/rx-row"
+            hx-target="#rx-rows"
+            hx-swap="beforeend"
+          >+ Tambah Obat</button>
+        </div>
+
+        <div id="rx-rows">
+          {% for rx in rx_items %}
+          <div class="rx-row">
+            <div class="form-group">
+              <label for="rx_medicine_{{ loop.index }}">Obat</label>
+              <select id="rx_medicine_{{ loop.index }}" name="medicine_id">
+                <option value="">— Pilih Obat —</option>
+                {% for m in medicines %}
+                <option value="{{ m.id }}"{% if m.id == rx.medicine_id %} selected{% endif %}>{{ m.name }} — Sisa: {{ m.active_stock }} {{ m.unit }} ({{ m.price_label }})</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="rx_qty_{{ loop.index }}">Jumlah</label>
+              <input id="rx_qty_{{ loop.index }}" type="number" min="1" name="rx_qty" value="{{ rx.qty }}">
+            </div>
+            <div class="form-group">
+              <label for="rx_dosage_{{ loop.index }}">Aturan Pakai</label>
+              <input id="rx_dosage_{{ loop.index }}" type="text" name="rx_dosage" value="{{ rx.dosage_instruction }}" placeholder="3x1 sesudah makan">
+            </div>
+            <button type="button" class="btn btn-secondary" data-remove-row>Hapus</button>
+          </div>
+          {% endfor %}
+        </div>
+
+        {% if medicines.is_empty() %}
+        <p class="form-hint">Daftar obat farmasi masih kosong. Anda tetap dapat menyimpan pemeriksaan tanpa resep.</p>
+        {% else %}
+        <p class="form-hint">Klik &ldquo;+ Tambah Obat&rdquo; untuk menambahkan baris resep. Kosongkan jika tidak ada resep obat.</p>
+        {% endif %}
+      </section>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Simpan Pemeriksaan &amp; Resep</button>
+        <a class="btn btn-secondary" href="/emr">Kembali</a>
+      </div>
+    </form>
+  </div>
+
+  <aside class="emr-sidebar" aria-label="Ringkasan keselamatan dan riwayat pasien">
+    {% if has_allergies %}
+    <div class="allergy-banner" role="alert">
+      PERINGATAN ALERGI: {{ allergies }}
+    </div>
+    {% else %}
+    <section class="card">
+      <h2 class="card-title">Status Alergi</h2>
+      <p class="text-muted">Tidak ada alergi yang tercatat untuk pasien ini.</p>
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2 class="card-title">Keluhan &amp; Tanda Vital</h2>
+      <p><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+      {% match vitals_summary %}
+      {% when Some with (v) %}
+      <dl class="vitals-list">
+        <div class="summary-row"><dt class="text-muted">Tekanan Darah</dt><dd><strong>{{ v.bp }}</strong></dd></div>
+        <div class="summary-row"><dt class="text-muted">Denyut Nadi</dt><dd><strong>{{ v.heart_rate }}</strong></dd></div>
+        <div class="summary-row"><dt class="text-muted">Suhu Tubuh</dt><dd><strong>{{ v.temperature }}</strong></dd></div>
+        <div class="summary-row"><dt class="text-muted">Laju Napas</dt><dd><strong>{{ v.resp_rate }}</strong></dd></div>
+        <div class="summary-row"><dt class="text-muted">SpO2</dt><dd><strong>{{ v.spo2 }}</strong></dd></div>
+        <div class="summary-row"><dt class="text-muted">BB / TB</dt><dd><strong>{{ v.weight_height }}</strong></dd></div>
+      </dl>
+      {% if !v.notes.is_empty() %}
+      <p class="text-muted"><strong>Catatan asisten:</strong> {{ v.notes }}</p>
+      {% endif %}
+      {% when None %}
+      <p class="text-muted">Belum ada data tanda vital yang dicatat pada kunjungan ini.</p>
+      {% endmatch %}
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Riwayat Kunjungan Sebelumnya</h2>
+      {% if history.is_empty() %}
+      <p class="text-muted">Belum ada riwayat pemeriksaan sebelumnya.</p>
+      {% else %}
+      {% for h in history %}
+      <div class="card">
+        <div class="summary-row">
+          <strong>{{ h.visit_date }}</strong>
+          <span class="badge badge-neutral">Revisi #{{ h.revision_no }}</span>
+        </div>
+        <p><strong>Diagnosis:</strong> {{ h.assessment }}</p>
+        {% if !h.plan.is_empty() %}
+        <p class="text-muted"><strong>Terapi:</strong> {{ h.plan }}</p>
+        {% endif %}
+      </div>
+      {% endfor %}
+      {% endif %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

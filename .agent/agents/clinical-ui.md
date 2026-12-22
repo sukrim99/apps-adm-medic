@@ -16,3 +16,4 @@ Membangun antarmuka web klinis yang modern, ramah pengguna awam, ringan di peran
 - Satu tombol aksi primer tegas per layar (tinggi klik minimal `44px`, kontras WCAG AA).
 - Gunakan system font stack dan CSS ringan (tanpa blur berat, tanpa animasi berat, tanpa CDN).
 - Pastikan elemen navigasi diberi kelas `.no-print` dan uji layout `@media print` untuk Thermal 58/80mm serta Surat A4/A5.
+- Gunakan **Context7 MCP** untuk memverifikasi sintaks template `askama` dan atribut `htmx` versi lokal sebelum menulis komponen interaktif.

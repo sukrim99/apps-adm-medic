@@ -1,0 +1,149 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ name }} — Stok{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ name }} <span class="badge badge-brand">{{ code }}</span></h1>
+    <p class="page-subtitle">{{ category }} &bull; Satuan: {{ unit }} &bull; Harga Jual: {{ sell_price_label }} &bull; Min. Stok: {{ min_stock }}</p>
+  </div>
+  <a class="btn btn-secondary" href="/pharmacy">Kembali ke Farmasi</a>
+</div>
+
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
+{% if can_manage %}
+<div class="form-grid">
+  <section class="card">
+    <h2 class="card-title">Stok Masuk (Batch Baru)</h2>
+    <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/stock-in">
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+      <div class="form-group">
+        <label for="batch_number">Nomor Batch</label>
+        <input id="batch_number" name="batch_number" type="text" required placeholder="Mis. B2026-01">
+      </div>
+      <div class="form-group">
+        <label for="expiry_date">Tanggal Kedaluwarsa</label>
+        <input id="expiry_date" name="expiry_date" type="date" required>
+      </div>
+      <div class="form-group">
+        <label for="qty">Jumlah Masuk ({{ unit }})</label>
+        <input id="qty" name="qty" type="number" min="1" required>
+      </div>
+      <div class="form-group">
+        <label for="buy_price">Harga Beli per {{ unit }} (Rp)</label>
+        <input id="buy_price" name="buy_price" type="number" min="0" value="0">
+      </div>
+      <button type="submit" class="btn btn-primary">Simpan Stok Masuk</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">Penyesuaian Stok (Opname)</h2>
+    {% if batches.is_empty() %}
+    <p class="text-muted">Tambahkan batch stok masuk terlebih dahulu sebelum melakukan penyesuaian.</p>
+    {% else %}
+    <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/adjust">
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+      <div class="form-group">
+        <label for="batch_id">Pilih Batch</label>
+        <select id="batch_id" name="batch_id" required>
+          {% for b in batches %}
+          <option value="{{ b.id }}">{{ b.batch_number }} — ED {{ b.expiry_date }} (Sisa: {{ b.qty_remaining }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="movement_type">Jenis Penyesuaian</label>
+        <select id="movement_type" name="movement_type" required>
+          <option value="ADJUSTMENT_OUT">Kurangi Stok (Opname / Rusak)</option>
+          <option value="EXPIRED_OUT">Keluarkan Stok Kedaluwarsa</option>
+          <option value="ADJUSTMENT_IN">Tambah Stok (Selisih Lebih)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="adjust_qty">Jumlah ({{ unit }})</label>
+        <input id="adjust_qty" name="qty" type="number" min="1" required>
+      </div>
+      <div class="form-group">
+        <label for="reason">Alasan Penyesuaian</label>
+        <input id="reason" name="reason" type="text" required placeholder="Contoh: Hasil hitung fisik akhir bulan">
+      </div>
+      <button type="submit" class="btn btn-secondary">Simpan Penyesuaian</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% endif %}
+
+<section class="card">
+  <h2 class="card-title">Daftar Batch Obat</h2>
+  {% if batches.is_empty() %}
+  <p class="text-muted">Belum ada batch tercatat untuk obat ini.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Batch</th>
+          <th scope="col">Kedaluwarsa</th>
+          <th scope="col">Harga Beli</th>
+          <th scope="col">Awal</th>
+          <th scope="col">Sisa</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in batches %}
+        <tr>
+          <td><code>{{ b.batch_number }}</code></td>
+          <td>{{ b.expiry_date }}</td>
+          <td>{{ b.buy_price_label }}</td>
+          <td>{{ b.qty_initial }}</td>
+          <td><strong>{{ b.qty_remaining }} {{ unit }}</strong></td>
+          <td><span class="badge {{ b.badge_class }}">{{ b.status_label }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">Kartu Stok (50 Mutasi Terakhir)</h2>
+  {% if movements.is_empty() %}
+  <p class="text-muted">Belum ada riwayat pergerakan stok.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Waktu</th>
+          <th scope="col">Jenis</th>
+          <th scope="col">Batch</th>
+          <th scope="col">Perubahan</th>
+          <th scope="col">Keterangan</th>
+          <th scope="col">Petugas</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in movements %}
+        <tr>
+          <td>{{ m.created_at }}</td>
+          <td>{{ m.type_label }}</td>
+          <td><code>{{ m.batch_number }}</code></td>
+          <td><strong>{{ m.qty_delta_label }}</strong></td>
+          <td>{{ m.reason }}</td>
+          <td>{{ m.actor_name }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

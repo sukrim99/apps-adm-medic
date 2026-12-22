@@ -1,0 +1,125 @@
+{% extends "layouts/base.html" %}
+{% block title %}Buat Surat Medis — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Surat Medis Pasien <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <p class="page-subtitle">{{ patient_name }} &bull; No. RM: {{ rm_number }} &bull; Lahir: {{ birth_date }} &bull; {{ gender_label }}</p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-secondary" href="/emr">Kembali ke Ruang Dokter</a>
+    <a class="btn btn-secondary" href="/">Beranda / Antrean</a>
+  </div>
+</div>
+
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
+<section class="card">
+  <h2 class="card-title">Terbitkan Surat Medis Baru</h2>
+  <form method="post" action="/letters/visit/{{ visit_id }}">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+
+    <div class="form-group">
+      <label for="letter_type">Jenis Surat</label>
+      <select id="letter_type" name="letter_type" required>
+        <option value="SICK_LEAVE"{% if letter_type == "SICK_LEAVE" %} selected{% endif %}>Surat Keterangan Sakit</option>
+        <option value="HEALTH_CERT"{% if letter_type == "HEALTH_CERT" %} selected{% endif %}>Surat Keterangan Sehat</option>
+        <option value="REFERRAL"{% if letter_type == "REFERRAL" %} selected{% endif %}>Surat Rujukan</option>
+      </select>
+      <span class="form-hint">Pilih jenis surat, lalu isi bagian yang sesuai di bawah ini.</span>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Khusus Surat Keterangan Sakit</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="sick_days">Lama Istirahat (Hari)</label>
+          <input id="sick_days" name="sick_days" type="number" min="1" max="30" value="{{ sick_days }}">
+        </div>
+        <div class="form-group">
+          <label for="start_date">Tanggal Mulai Istirahat</label>
+          <input id="start_date" name="start_date" type="date" value="{{ start_date }}">
+        </div>
+        <div class="form-group">
+          <label for="end_date">Tanggal Selesai Istirahat</label>
+          <input id="end_date" name="end_date" type="date" value="{{ end_date }}">
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Khusus Surat Keterangan Sehat</h3>
+      <div class="form-group">
+        <label for="purpose">Keperluan Surat Sehat</label>
+        <input id="purpose" name="purpose" type="text" value="{{ purpose }}" placeholder="Contoh: Melamar pekerjaan, pendaftaran sekolah, olahraga">
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Khusus Surat Rujukan</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="referral_target">Tujuan Rujukan (RS / Poli / Dokter Spesialis)</label>
+          <input id="referral_target" name="referral_target" type="text" value="{{ referral_target }}" placeholder="Contoh: Poli Penyakit Dalam RSUD">
+        </div>
+        <div class="form-group span-2">
+          <label for="referral_reason">Alasan / Indikasi Rujukan</label>
+          <textarea id="referral_reason" name="referral_reason" placeholder="Ringkasan keluhan, pemeriksaan, dan alasan rujukan">{{ referral_reason }}</textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="notes">Catatan Tambahan (Opsional)</label>
+      <textarea id="notes" name="notes" placeholder="Tambahkan catatan lain yang perlu tercantum di surat">{{ notes }}</textarea>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Simpan &amp; Terbitkan Surat</button>
+      <a class="btn btn-secondary" href="/emr">Batal</a>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">Surat yang Sudah Diterbitkan untuk Kunjungan Ini</h2>
+  {% if existing_letters.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada surat medis</p>
+    <p class="page-subtitle">Gunakan formulir di atas untuk menerbitkan surat sakit, surat sehat, atau surat rujukan.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Nomor Surat</th>
+          <th scope="col">Jenis Surat</th>
+          <th scope="col">Tanggal Terbit</th>
+          <th scope="col" class="text-right">Cetak</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in existing_letters %}
+        <tr>
+          <td><strong>{{ l.letter_number }}</strong></td>
+          <td><span class="badge badge-info">{{ l.type_label }}</span></td>
+          <td>{{ l.issued_at }}</td>
+          <td class="text-right">
+            <div class="quick-actions" style="justify-content: flex-end;">
+              <a class="btn btn-primary btn-sm" href="/letters/{{ l.id }}/print?paper=a4">Cetak A4</a>
+              <a class="btn btn-secondary btn-sm" href="/letters/{{ l.id }}/print?paper=a5">Cetak A5</a>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

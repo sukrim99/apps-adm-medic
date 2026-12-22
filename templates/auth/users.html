@@ -1,0 +1,94 @@
+{% extends "layouts/base.html" %}
+{% block title %}Kelola Staf{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Kelola Akun Staf</h1>
+    <p class="page-subtitle">Tambah akun baru dan atur status aktif staf klinik.</p>
+  </div>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Tambah Staf Baru</h2>
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="full_name">Nama Lengkap</label>
+        <input id="full_name" name="full_name" type="text" required value="{{ form_full_name }}" placeholder="Nama staf">
+      </div>
+      <div class="form-group">
+        <label for="username">Nama Pengguna</label>
+        <input id="username" name="username" type="text" required minlength="3" value="{{ form_username }}" placeholder="mis. siti_apt">
+      </div>
+      <div class="form-group">
+        <label for="role">Peran / Tugas</label>
+        <select id="role" name="role">
+          <option value="RECEPTIONIST"{% if form_role == "RECEPTIONIST" %} selected{% endif %}>Resepsionis</option>
+          <option value="ASSISTANT"{% if form_role == "ASSISTANT" %} selected{% endif %}>Asisten</option>
+          <option value="DOCTOR"{% if form_role == "DOCTOR" %} selected{% endif %}>Dokter</option>
+          <option value="ADMIN"{% if form_role == "ADMIN" %} selected{% endif %}>Admin</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="password">Kata Sandi Sementara</label>
+        <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+        <span class="form-hint">Minimal 8 karakter.</span>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Simpan Akun Staf</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">Daftar Akun Staf</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Nama Lengkap</th>
+          <th scope="col">Nama Pengguna</th>
+          <th scope="col">Peran</th>
+          <th scope="col">Status</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td>{{ u.full_name }}</td>
+          <td><code>{{ u.username }}</code></td>
+          <td><span class="badge badge-brand">{{ u.role_label }}</span></td>
+          <td>
+            {% if u.is_active %}
+            <span class="badge badge-success">Aktif</span>
+            {% else %}
+            <span class="badge badge-neutral">Nonaktif</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if u.is_self %}
+            <span class="form-hint">Akun Anda</span>
+            {% else %}
+            <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form">
+              <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+              {% if u.is_active %}
+              <button type="submit" class="btn btn-secondary">Nonaktifkan</button>
+              {% else %}
+              <button type="submit" class="btn btn-primary">Aktifkan</button>
+              {% endif %}
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "layouts/base.html" %}
+{% block title %}Kasir &amp; Pembayaran{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Kasir &amp; Pembayaran</h1>
+    <p class="page-subtitle">Proses tagihan kunjungan pasien dan cetak struk pembayaran.</p>
+  </div>
+  {% if can_manage_tariffs %}
+  <a class="btn btn-secondary" href="/billing/tariffs">Kelola Tarif Tindakan</a>
+  {% endif %}
+</div>
+
+<section class="card">
+  <h2 class="card-title">Tagihan Menunggu Pembayaran</h2>
+  {% if pending.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Tidak ada tagihan yang menunggu</p>
+    <p class="page-subtitle">Tagihan pasien akan tampil di sini setelah pemeriksaan dokter atau penyerahan obat selesai.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Antrean</th>
+          <th scope="col">Pasien</th>
+          <th scope="col" class="text-right">Total Tagihan</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in pending %}
+        <tr>
+          <td><span class="badge badge-brand">{{ item.queue_number }}</span></td>
+          <td>
+            <strong>{{ item.patient_name }}</strong><br>
+            <span class="text-muted">{{ item.rm_number }}</span>
+          </td>
+          <td class="text-right"><strong>{{ item.total_label }}</strong></td>
+          <td>
+            {% if can_pay %}
+            <a class="btn btn-primary" href="/billing/{{ item.visit_id }}">Proses Bayar</a>
+            {% else %}
+            <a class="btn btn-secondary" href="/billing/{{ item.visit_id }}">Lihat Tagihan</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">Pembayaran Lunas Hari Ini</h2>
+  {% if paid_today.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada pembayaran lunas hari ini</p>
+    <p class="page-subtitle">Riwayat transaksi yang sudah dibayar akan tercatat di sini.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Struk</th>
+          <th scope="col">Pasien</th>
+          <th scope="col">Metode</th>
+          <th scope="col">Waktu Bayar</th>
+          <th scope="col" class="text-right">Total</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in paid_today %}
+        <tr>
+          <td><code>{{ p.invoice_number }}</code></td>
+          <td><strong>{{ p.patient_name }}</strong></td>
+          <td><span class="badge badge-success">{{ p.method_label }}</span></td>
+          <td>{{ p.paid_at }}</td>
+          <td class="text-right"><strong>{{ p.total_label }}</strong></td>
+          <td>
+            <a class="btn btn-secondary" href="/billing/{{ p.visit_id }}/receipt">Cetak Struk</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,275 @@
+{% extends "layouts/base.html" %}
+{% block title %}Laporan Klinik{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Laporan Klinik</h1>
+    <p class="page-subtitle">Ringkasan kunjungan, pendapatan, dan stok obat sesuai rentang tanggal yang dipilih.</p>
+  </div>
+</div>
+
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
+<section class="card">
+  <h2 class="card-title">Filter Periode Laporan</h2>
+  <form method="get" action="/reports">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="start">Tanggal Mulai</label>
+        <input id="start" name="start" type="date" value="{{ start_date }}" required>
+      </div>
+      <div class="form-group">
+        <label for="end">Tanggal Selesai</label>
+        <input id="end" name="end" type="date" value="{{ end_date }}" required>
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Tampilkan Laporan</button>
+    </div>
+  </form>
+</section>
+
+{% if can_visits %}
+<section class="card">
+  <div class="toolbar">
+    <div>
+      <h2 class="card-title" style="margin-bottom: 4px;">Laporan Kunjungan Pasien</h2>
+      <p class="text-muted">Periode {{ start_date }} s.d. {{ end_date }}</p>
+    </div>
+    <div class="quick-actions">
+      <a class="btn btn-primary btn-sm" href="/reports/export?report_type=visits&amp;format=xlsx&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh Excel (.xlsx)</a>
+      <a class="btn btn-secondary btn-sm" href="/reports/export?report_type=visits&amp;format=csv&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh CSV</a>
+    </div>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card stat-brand">
+      <div class="stat-label">Total Kunjungan</div>
+      <div class="stat-value">{{ visits_total }}</div>
+    </div>
+    <div class="stat-card stat-success">
+      <div class="stat-label">Selesai / Lunas</div>
+      <div class="stat-value">{{ visits_paid }}</div>
+    </div>
+    <div class="stat-card stat-warning">
+      <div class="stat-label">Dibatalkan</div>
+      <div class="stat-value">{{ visits_cancelled }}</div>
+    </div>
+  </div>
+
+  {% if visit_rows.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada data kunjungan pada periode ini</p>
+    <p class="page-subtitle">Ubah rentang tanggal di atas untuk melihat periode lain.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Tanggal</th>
+          <th scope="col">Antrean</th>
+          <th scope="col">No. RM</th>
+          <th scope="col">Nama Pasien</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in visit_rows %}
+        <tr>
+          <td>{{ row.visit_date }}</td>
+          <td><span class="badge badge-brand">{{ row.queue_number }}</span></td>
+          <td>{{ row.rm_number }}</td>
+          <td><strong>{{ row.patient_name }}</strong></td>
+          <td><span class="badge badge-neutral">{{ row.status_label }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if can_revenue %}
+<section class="card">
+  <div class="toolbar">
+    <div>
+      <h2 class="card-title" style="margin-bottom: 4px;">Laporan Pendapatan Kasir</h2>
+      <p class="text-muted">Periode {{ start_date }} s.d. {{ end_date }}</p>
+    </div>
+    <div class="quick-actions">
+      <a class="btn btn-primary btn-sm" href="/reports/export?report_type=revenue&amp;format=xlsx&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh Excel (.xlsx)</a>
+      <a class="btn btn-secondary btn-sm" href="/reports/export?report_type=revenue&amp;format=csv&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh CSV</a>
+    </div>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card stat-brand">
+      <div class="stat-label">Total Pendapatan</div>
+      <div class="stat-value">{{ revenue_total_label }}</div>
+    </div>
+    <div class="stat-card stat-success">
+      <div class="stat-label">Tunai (CASH)</div>
+      <div class="stat-value">{{ revenue_cash_label }}</div>
+    </div>
+    <div class="stat-card stat-info">
+      <div class="stat-label">QRIS</div>
+      <div class="stat-value">{{ revenue_qris_label }}</div>
+    </div>
+    <div class="stat-card stat-warning">
+      <div class="stat-label">Transfer Bank</div>
+      <div class="stat-value">{{ revenue_transfer_label }}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="summary-row">
+      <span>Pendapatan Jasa / Tindakan</span>
+      <strong>{{ revenue_service_label }}</strong>
+    </div>
+    <div class="summary-row">
+      <span>Pendapatan Obat</span>
+      <strong>{{ revenue_medicine_label }}</strong>
+    </div>
+  </div>
+
+  {% if revenue_rows.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada transaksi lunas pada periode ini</p>
+    <p class="page-subtitle">Ubah rentang tanggal di atas untuk melihat periode lain.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Tanggal Bayar</th>
+          <th scope="col">No. Struk</th>
+          <th scope="col">Metode</th>
+          <th scope="col" class="text-right">Subtotal</th>
+          <th scope="col" class="text-right">Diskon</th>
+          <th scope="col" class="text-right">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in revenue_rows %}
+        <tr>
+          <td>{{ row.paid_date }}</td>
+          <td><strong>{{ row.invoice_number }}</strong></td>
+          <td><span class="badge badge-info">{{ row.method_label }}</span></td>
+          <td class="text-right">{{ row.subtotal_label }}</td>
+          <td class="text-right">{{ row.discount_label }}</td>
+          <td class="text-right"><strong>{{ row.total_label }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if can_stock %}
+<section class="card">
+  <div class="toolbar">
+    <div>
+      <h2 class="card-title" style="margin-bottom: 4px;">Laporan Stok Obat &amp; Kedaluwarsa</h2>
+      <p class="text-muted">Daftar obat menipis serta batch yang sudah atau segera kedaluwarsa.</p>
+    </div>
+    <div class="quick-actions">
+      <a class="btn btn-primary btn-sm" href="/reports/export?report_type=stock&amp;format=xlsx&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh Excel (.xlsx)</a>
+      <a class="btn btn-secondary btn-sm" href="/reports/export?report_type=stock&amp;format=csv&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh CSV</a>
+    </div>
+  </div>
+
+  <h3 class="card-title">Obat dengan Stok Menipis</h3>
+  {% if low_stock_rows.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Semua stok obat aman</p>
+    <p class="page-subtitle">Tidak ada obat yang berada di bawah batas stok minimum.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap" style="margin-bottom: 18px;">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Kode</th>
+          <th scope="col">Nama Obat</th>
+          <th scope="col">Satuan</th>
+          <th scope="col" class="text-right">Stok Aktif</th>
+          <th scope="col" class="text-right">Stok Min.</th>
+          <th scope="col">Exp. Terdekat</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in low_stock_rows %}
+        <tr>
+          <td>{{ row.code }}</td>
+          <td><strong>{{ row.name }}</strong></td>
+          <td>{{ row.unit }}</td>
+          <td class="text-right"><span class="badge badge-danger">{{ row.active_stock }}</span></td>
+          <td class="text-right">{{ row.min_stock }}</td>
+          <td>{{ row.nearest_expiry }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <h3 class="card-title">Batch Kedaluwarsa / Segera Kedaluwarsa</h3>
+  {% if expiring_rows.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Tidak ada batch mendekati kedaluwarsa</p>
+    <p class="page-subtitle">Semua batch obat aktif masih memiliki masa simpan yang aman.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Nama Obat</th>
+          <th scope="col">No. Batch</th>
+          <th scope="col">Tanggal Exp.</th>
+          <th scope="col" class="text-right">Sisa Qty</th>
+          <th scope="col">Satuan</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in expiring_rows %}
+        <tr>
+          <td><strong>{{ row.medicine_name }}</strong></td>
+          <td>{{ row.batch_number }}</td>
+          <td>{{ row.expiry_date }}</td>
+          <td class="text-right">{{ row.qty_remaining }}</td>
+          <td>{{ row.unit }}</td>
+          <td>
+            {% if row.is_expired %}
+            <span class="badge badge-danger">Kedaluwarsa</span>
+            {% else %}
+            <span class="badge badge-warning">Segera Kedaluwarsa</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if !can_visits && !can_revenue && !can_stock %}
+<section class="card">
+  <div class="alert alert-info" role="status">
+    Peran akun Anda tidak memiliki akses ke bagian laporan ini. Hubungi administrator klinik jika diperlukan.
+  </div>
+</section>
+{% endif %}
+{% endblock %}

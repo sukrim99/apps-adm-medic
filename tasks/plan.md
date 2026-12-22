@@ -16,19 +16,19 @@ Pembangunan `apps-adm-medic` V1 dilakukan secara **vertical slice** dalam 3 fase
 ## Fase & Urutan Tugas
 
 ### Fase 1: Fondasi, Autentikasi & UI Shell (`core-auth`)
-- [ ] Task 1: Inisialisasi proyek Cargo, konfigurasi, pool SQLite (WAL), & migrasi skema awal (`0001_init.sql`)
-- [ ] Task 2: Embedded static assets (`app.css`, `print.css`, `htmx.min.js`) & base layout shell Askama
-- [ ] Task 3: Setup Awal Klinik, Login/Logout (Argon2id + Cookie Sesi + CSRF), RBAC middleware, & Manajemen User (Admin)
+- [x] Task 1: Inisialisasi proyek Cargo, konfigurasi, pool SQLite (WAL), & migrasi skema awal (`0001_init.sql`)
+- [x] Task 2: Embedded static assets (`app.css`, `print.css`, `htmx.min.js`) & base layout shell Askama
+- [x] Task 3: Setup Awal Klinik, Login/Logout (Argon2id + Cookie Sesi + CSRF), RBAC middleware, & Manajemen User (Admin)
 
 **Checkpoint 1 (Fondasi):** `cargo clippy` & `cargo test` hijau; 4 role bisa login, menu tampil sesuai role, akses lintas role ditolak `403`.
 
 ### Fase 2: Alur Operasional Inti (`patients-queue` → `pharmacy-stock` → `vitals-triage` → `emr-rx` → `billing-print`)
-- [ ] Task 4: Master Pasien (auto No. RM + pencarian cepat HTMX) & Pendaftaran Antrean Harian (`REGISTERED`)
-- [ ] Task 5: Master Obat, Stok Masuk per Batch/Expired, & Peringatan Stok Kritis/Kedaluwarsa
-- [ ] Task 6: Pemeriksaan Awal & Tanda Vital Asisten (`REGISTERED` → `VITALS_DONE`) + Sinkron Alergi
-- [ ] Task 7: Ruang Dokter — Rekam Medis SOAP (append-only revisi), Riwayat Pasien, Tindakan & Resep (`VITALS_DONE` → `EXAMINED`)
-- [ ] Task 8: Penyerahan Obat Farmasi dengan Algoritma FEFO & Kartu Stok (`EXAMINED` → `DISPENSED`)
-- [ ] Task 9: Kasir Pembayaran, Tarif Jasa, Hitung Kembalian, & Cetak Struk Thermal/A4 (`DISPENSED` → `PAID`)
+- [x] Task 4: Master Pasien (auto No. RM + pencarian cepat HTMX) & Pendaftaran Antrean Harian (`REGISTERED`)
+- [x] Task 5: Master Obat, Stok Masuk per Batch/Expired, & Peringatan Stok Kritis/Kedaluwarsa
+- [x] Task 6: Pemeriksaan Awal & Tanda Vital Asisten (`REGISTERED` → `VITALS_DONE`) + Sinkron Alergi
+- [x] Task 7: Ruang Dokter — Rekam Medis SOAP (append-only revisi), Riwayat Pasien, Tindakan & Resep (`VITALS_DONE` → `EXAMINED`)
+- [x] Task 8: Penyerahan Obat Farmasi dengan Algoritma FEFO & Kartu Stok (`EXAMINED` → `DISPENSED`)
+- [x] Task 9: Kasir Pembayaran, Tarif Jasa, Hitung Kembalian, & Cetak Struk Thermal/A4 (`DISPENSED` → `PAID`)
 
 **Checkpoint 2 (Alur Inti End-to-End):** Satu pasien dapat melewati seluruh 5 tahap (`REGISTERED` → `PAID`) lintas 4 akun role dengan transaksi atomik dan cetak struk rapi.
 

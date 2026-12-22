@@ -1,0 +1,31 @@
+{% if patients.is_empty() %}
+<tr>
+  <td colspan="6">
+    <div class="empty-state">
+      <p class="empty-state-title">Data pasien tidak ditemukan</p>
+      <p class="page-subtitle">Periksa kata kunci pencarian atau daftarkan sebagai pasien baru.</p>
+      {% if can_register %}
+      <div style="margin-top: 12px;">
+        <a class="btn btn-primary" href="/patients/new">+ Daftarkan Pasien Baru</a>
+      </div>
+      {% endif %}
+    </div>
+  </td>
+</tr>
+{% else %}
+{% for p in patients %}
+<tr>
+  <td><code>{{ p.rm_number }}</code></td>
+  <td>
+    <a href="/patients/{{ p.id }}"><strong>{{ p.full_name }}</strong></a>
+    {% if p.has_allergies %}
+    <span class="badge badge-danger" style="margin-left: 6px;">Alergi</span>
+    {% endif %}
+  </td>
+  <td>{{ p.birth_date }}</td>
+  <td>{{ p.gender_label }}</td>
+  <td>{% if p.phone.is_empty() %}-{% else %}{{ p.phone }}{% endif %}</td>
+  <td><a class="btn btn-secondary" href="/patients/{{ p.id }}">Buka &amp; Daftar</a></td>
+</tr>
+{% endfor %}
+{% endif %}

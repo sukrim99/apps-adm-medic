@@ -38,6 +38,11 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 - `qa-auditor.md` — Audit akhir keselamatan klinis/PHI, RBAC `403`, kualitas Rust, & Floor Guard.
 - `lan-release.md` — `rust-embed`, backup `VACUUM INTO`, single `.exe` Windows, & panduan LAN.
 
+## Kebijakan MCP Global (`context7` & `supabase`)
+
+- **Context7 MCP (`context7`) — AKTIF (Development-Time Only):** Gunakan untuk verifikasi dokumentasi resmi terbaru sebelum menulis atau memperbaiki kode dengan `axum`, `tokio`, `sqlx` (SQLite), `askama`, `htmx`, `argon2`, `rust-embed`, dan `rust_xlsxwriter`. Hanya dipakai saat development; binary hasil build tetap 100% offline LAN.
+- **Supabase MCP (`supabase`) — DINONAKTIFKAN DI V1 (Deferred to V2):** `apps-adm-medic` V1 bersifat **100% offline-first LAN dengan SQLite WAL** (`docs/ARCHITECTURE.md`, `CONSTRAINTS.md`). Dilarang memanggil tool Supabase MCP, membuat migrasi Postgres cloud, atau mengirim data klinis/PHI ke cloud selama V1, kecuali pengguna secara eksplisit membuka *Delta Spec V2*.
+
 ## Efisiensi Konteks & Terminal
 
 - Muat hanya 1 bagian dokumen `docs/` dan 1–2 skill yang relevan dengan tugas aktif di `tasks/todo.md`.

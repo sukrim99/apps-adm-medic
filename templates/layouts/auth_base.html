@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Masuk{% endblock %} — Administrasi Klinik</title>
+  <link rel="stylesheet" href="/static/css/app.css?v=2">
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="auth-card">
+      {% block content %}{% endblock %}
+    </section>
+  </main>
+</body>
+</html>

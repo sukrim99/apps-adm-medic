@@ -1,0 +1,64 @@
+{% extends "layouts/base.html" %}
+{% block title %}Cadangan Data (Backup){% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Cadangan Data (Backup)</h1>
+    <p class="page-subtitle">Simpan salinan aman basis data klinik ke komputer lokal atau unduh ke flashdisk.</p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-secondary" href="/admin/settings">Profil Klinik</a>
+    <a class="btn btn-secondary" href="/reports">Kembali ke Laporan</a>
+  </div>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Buat Cadangan Sekarang</h2>
+  <div class="alert alert-info" role="status">
+    Sistem menjalankan pencadangan otomatis harian dan menyimpan riwayat selama <strong>30 hari terakhir</strong>.
+    File backup lama yang berusia lebih dari 30 hari akan dibersihkan otomatis agar ruang disk tetap lega.
+  </div>
+  <p class="text-muted">Folder penyimpanan lokal: <code>{{ backup_dir_display }}</code></p>
+  <form method="post" action="/admin/backup/now">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Backup Sekarang</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">Daftar File Backup Tersedia</h2>
+  {% if files.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada file backup</p>
+    <p class="page-subtitle">Klik tombol <strong>Backup Sekarang</strong> di atas untuk membuat salinan data pertama.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Nama File</th>
+          <th scope="col" class="text-right">Ukuran (KB)</th>
+          <th scope="col">Waktu Dibuat</th>
+          <th scope="col" class="text-right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in files %}
+        <tr>
+          <td><strong>{{ f.filename }}</strong></td>
+          <td class="text-right">{{ f.size_kb }} KB</td>
+          <td>{{ f.modified_display }}</td>
+          <td class="text-right">
+            <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}">Unduh</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

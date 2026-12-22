@@ -1,0 +1,55 @@
+{% extends "layouts/base.html" %}
+{% block title %}Antrean Resep Farmasi{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Antrean Resep Farmasi</h1>
+    <p class="page-subtitle">Siapkan dan serahkan obat sesuai resep dokter berdasarkan urutan kedaluwarsa terdekat (FEFO).</p>
+  </div>
+  <a class="btn btn-secondary" href="/pharmacy">Master &amp; Stok Obat</a>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Resep Menunggu Disiapkan</h2>
+  {% if items.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Tidak ada resep yang menunggu</p>
+    <p class="page-subtitle">Resep baru dari ruang dokter akan langsung tampil di halaman ini.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Antrean</th>
+          <th scope="col">Pasien</th>
+          <th scope="col">Jumlah Jenis Obat</th>
+          <th scope="col">Waktu Resep</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><span class="badge badge-brand">{{ item.queue_number }}</span></td>
+          <td>
+            <strong>{{ item.patient_name }}</strong>
+            {% if item.has_allergies %}
+            <span class="badge badge-danger">Alergi</span>
+            {% endif %}
+            <br>
+            <span class="text-muted">{{ item.rm_number }}</span>
+          </td>
+          <td>{{ item.item_count }} item</td>
+          <td>{{ item.created_at }}</td>
+          <td>
+            <a class="btn btn-primary" href="/pharmacy/dispense/{{ item.visit_id }}">Siapkan Obat</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,83 @@
+{% extends "layouts/base.html" %}
+{% block title %}Penyerahan Obat — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <p class="page-subtitle">{{ rm_number }} &bull; Status resep: <span class="badge badge-info">{{ prescription_status }}</span></p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-secondary" href="/pharmacy/dispense">Kembali ke Antrean Resep</a>
+    <a class="btn btn-secondary" href="/pharmacy">Master &amp; Stok Obat</a>
+  </div>
+</div>
+
+{% if has_allergies %}
+<div class="allergy-banner" role="alert">
+  PERINGATAN ALERGI PASIEN: {{ allergies }}
+</div>
+{% endif %}
+
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
+{% if has_shortage %}
+<div class="alert alert-danger" role="alert">
+  Stok obat aktif belum mencukupi untuk satu atau beberapa item resep di bawah ini. Silakan tambah stok batch terlebih dahulu sebelum menyerahkan obat.
+</div>
+{% endif %}
+
+<section class="card">
+  <h2 class="card-title">Rincian Resep &amp; Rencana Pengambilan Batch (FEFO)</h2>
+  {% if items.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Tidak ada item obat pada resep ini</p>
+    <p class="page-subtitle">Periksa kembali catatan dokter apabila pasien seharusnya menerima obat.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Nama Obat</th>
+          <th scope="col">Jumlah</th>
+          <th scope="col">Aturan Pakai</th>
+          <th scope="col">Stok Aktif</th>
+          <th scope="col">Rencana Batch (FEFO)</th>
+          <th scope="col">Status Stok</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><strong>{{ item.medicine_name }}</strong></td>
+          <td>{{ item.qty }} {{ item.unit }}</td>
+          <td>{{ item.dosage_instruction }}</td>
+          <td>{{ item.available_stock }} {{ item.unit }}</td>
+          <td>{{ item.batch_plan }}</td>
+          <td>
+            {% if item.is_short %}
+            <span class="badge badge-danger">Stok Kurang</span>
+            {% else %}
+            <span class="badge badge-success">Cukup</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if can_dispense %}
+  <form method="post" action="/pharmacy/dispense/{{ visit_id }}" class="form-actions">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <button type="submit" class="btn btn-primary"{% if has_shortage %} disabled aria-disabled="true"{% endif %}>Serahkan Obat</button>
+    <a class="btn btn-secondary" href="/pharmacy/dispense">Batal</a>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

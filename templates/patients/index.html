@@ -1,0 +1,52 @@
+{% extends "layouts/base.html" %}
+{% block title %}Pasien &amp; Pendaftaran{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Pasien &amp; Pendaftaran</h1>
+    <p class="page-subtitle">Cari pasien berdasarkan Nama, No. RM, No. HP, atau NIK (tekan <code>/</code> untuk fokus cepat).</p>
+  </div>
+  {% if can_register %}
+  <a class="btn btn-primary" href="/patients/new">+ Pasien Baru</a>
+  {% endif %}
+</div>
+
+<section class="card">
+  <div class="toolbar">
+    <div class="search-bar">
+      <label for="patient-search" class="skip-link">Cari pasien</label>
+      <input
+        id="patient-search"
+        name="q"
+        type="text"
+        value="{{ query }}"
+        data-search-focus
+        placeholder="Ketik Nama, No. RM, No. HP, atau NIK..."
+        hx-get="/patients/search"
+        hx-trigger="keyup changed delay:250ms"
+        hx-target="#patient-rows"
+        hx-indicator="#search-loading"
+      >
+      <span id="search-loading" class="htmx-indicator">Mencari...</span>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. RM</th>
+          <th scope="col">Nama Pasien</th>
+          <th scope="col">Tanggal Lahir</th>
+          <th scope="col">Jenis Kelamin</th>
+          <th scope="col">No. HP</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody id="patient-rows">
+        {% include "patients/_rows.html" %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

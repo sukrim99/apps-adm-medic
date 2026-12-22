@@ -1,0 +1,125 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ full_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ full_name }} <span class="badge badge-brand">{{ rm_number }}</span></h1>
+    <p class="page-subtitle">{{ gender_label }} &bull; Lahir {{ birth_date }}</p>
+  </div>
+  <a class="btn btn-secondary" href="/patients">Kembali ke Daftar Pasien</a>
+</div>
+
+{% if has_allergies %}
+<div class="allergy-banner" role="alert">
+  PERINGATAN ALERGI: {{ allergies }}
+</div>
+{% endif %}
+
+{% if can_edit %}
+<section class="card">
+  <h2 class="card-title">{% if is_newly_created %}Langsung Daftarkan Antrean Hari Ini{% else %}Daftarkan Kunjungan Hari Ini{% endif %}</h2>
+  <form method="post" action="/visits">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <input type="hidden" name="patient_id" value="{{ patient_id }}">
+    <div class="form-group">
+      <label for="chief_complaint">Keluhan Singkat (Opsional)</label>
+      <input id="chief_complaint" name="chief_complaint" type="text" placeholder="Contoh: Demam dan batuk 2 hari">
+    </div>
+    <button type="submit" class="btn btn-primary">Daftarkan Antrean Hari Ini</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2 class="card-title">Biodata Pasien</h2>
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+  {% if !can_edit %}
+  <div class="alert alert-info">Mode baca saja. Hanya Admin, Resepsionis, atau Asisten yang dapat mengubah biodata pasien.</div>
+  {% endif %}
+  <form method="post" action="/patients/{{ patient_id }}/edit">
+    {% if can_edit %}
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    {% endif %}
+    <div class="form-grid">
+      <div class="form-group span-2">
+        <label for="full_name">Nama Lengkap</label>
+        <input id="full_name" name="full_name" type="text" required value="{{ full_name }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="birth_date">Tanggal Lahir</label>
+        <input id="birth_date" name="birth_date" type="date" required value="{{ birth_date }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="gender">Jenis Kelamin</label>
+        <select id="gender" name="gender"{% if !can_edit %} disabled{% endif %}>
+          <option value="L"{% if gender == "L" %} selected{% endif %}>Laki-laki</option>
+          <option value="P"{% if gender == "P" %} selected{% endif %}>Perempuan</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="phone">No. HP / WhatsApp</label>
+        <input id="phone" name="phone" type="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="nik">NIK (Opsional)</label>
+        <input id="nik" name="nik" type="text" value="{{ nik }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group span-2">
+        <label for="address">Alamat</label>
+        <input id="address" name="address" type="text" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+      <div class="form-group">
+        <label for="blood_type">Golongan Darah</label>
+        <select id="blood_type" name="blood_type"{% if !can_edit %} disabled{% endif %}>
+          <option value=""{% if blood_type == "" %} selected{% endif %}>Belum diketahui</option>
+          <option value="A"{% if blood_type == "A" %} selected{% endif %}>A</option>
+          <option value="B"{% if blood_type == "B" %} selected{% endif %}>B</option>
+          <option value="AB"{% if blood_type == "AB" %} selected{% endif %}>AB</option>
+          <option value="O"{% if blood_type == "O" %} selected{% endif %}>O</option>
+        </select>
+      </div>
+      <div class="form-group allergy-field">
+        <label for="allergies">Alergi Obat / Makanan</label>
+        <input id="allergies" name="allergies" type="text" value="{{ allergies }}"{% if !can_edit %} disabled{% endif %}>
+      </div>
+    </div>
+    {% if can_edit %}
+    <button type="submit" class="btn btn-secondary">Simpan Perubahan Biodata</button>
+    {% endif %}
+  </form>
+</section>
+
+<section class="card">
+  <h2 class="card-title">Riwayat Kunjungan</h2>
+  {% if visits.is_empty() %}
+  <p class="text-muted">Pasien ini belum memiliki riwayat kunjungan.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Tanggal</th>
+          <th scope="col">No. Antrean</th>
+          <th scope="col">Keluhan Singkat</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for v in visits %}
+        <tr>
+          <td>{{ v.visit_date }}</td>
+          <td><strong>{{ v.queue_number }}</strong></td>
+          <td>{% if v.chief_complaint.is_empty() %}-{% else %}{{ v.chief_complaint }}{% endif %}</td>
+          <td><span class="badge {{ v.badge_class }}">{{ v.status_label }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

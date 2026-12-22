@@ -1,0 +1,26 @@
+<div class="rx-row">
+  <div class="form-group">
+    <label>
+      Obat
+      <select name="medicine_id">
+        <option value="">— Pilih Obat —</option>
+        {% for m in medicines %}
+        <option value="{{ m.id }}">{{ m.name }} — Sisa: {{ m.active_stock }} {{ m.unit }} ({{ m.price_label }})</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <div class="form-group">
+    <label>
+      Jumlah
+      <input type="number" min="1" name="rx_qty" value="1">
+    </label>
+  </div>
+  <div class="form-group">
+    <label>
+      Aturan Pakai
+      <input type="text" name="rx_dosage" placeholder="3x1 sesudah makan">
+    </label>
+  </div>
+  <button type="button" class="btn btn-secondary" data-remove-row>Hapus</button>
+</div>

@@ -1,0 +1,118 @@
+{% extends "layouts/base.html" %}
+{% block title %}Rincian Tagihan — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <p class="page-subtitle">{{ rm_number }} &bull; No. Struk: <code>{{ invoice_number }}</code> &bull; Status: <span class="badge badge-info">{{ visit_status }}</span></p>
+  </div>
+  <a class="btn btn-secondary" href="/billing">Kembali ke Kasir</a>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Rincian Biaya Kunjungan</h2>
+  {% if items.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada item tagihan</p>
+    <p class="page-subtitle">Pastikan tindakan medis atau resep obat sudah dicatat pada kunjungan ini.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Jenis</th>
+          <th scope="col">Uraian Item</th>
+          <th scope="col" class="text-right">Qty</th>
+          <th scope="col" class="text-right">Harga Satuan</th>
+          <th scope="col" class="text-right">Subtotal</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><span class="badge badge-neutral">{{ item.item_type_label }}</span></td>
+          <td><strong>{{ item.item_name }}</strong></td>
+          <td class="text-right">{{ item.qty }}</td>
+          <td class="text-right">{{ item.unit_price_label }}</td>
+          <td class="text-right"><strong>{{ item.line_total_label }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="summary-row">
+    <span>Subtotal Tagihan</span>
+    <strong>{{ subtotal_label }}</strong>
+  </div>
+  {% endif %}
+</section>
+
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
+{% if is_paid %}
+<section class="card">
+  <div class="alert alert-success" role="status">
+    Pembayaran telah selesai dan lunas (No. Struk: <strong>{{ invoice_number }}</strong>).
+  </div>
+  <h2 class="card-title">Cetak Struk Pembayaran</h2>
+  <div class="quick-actions">
+    <a class="btn btn-primary" href="/billing/{{ visit_id }}/receipt?mode=thermal80">Cetak Struk 80mm</a>
+    <a class="btn btn-secondary" href="/billing/{{ visit_id }}/receipt?mode=thermal58">Cetak Struk 58mm</a>
+    <a class="btn btn-secondary" href="/billing/{{ visit_id }}/receipt?mode=a4">Cetak A4</a>
+  </div>
+</section>
+{% else if can_pay %}
+<section class="card">
+  <h2 class="card-title">Proses Pembayaran</h2>
+
+  <form method="post" action="/billing/{{ visit_id }}/pay" data-calc-change data-subtotal="{{ subtotal }}">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="discount_amount">Diskon (Rp)</label>
+        <input id="discount_amount" name="discount_amount" type="number" min="0" value="{{ discount_amount }}">
+      </div>
+      <div class="form-group">
+        <label for="payment_method">Metode Pembayaran</label>
+        <select id="payment_method" name="payment_method" required>
+          <option value="CASH"{% if payment_method == "CASH" %} selected{% endif %}>Tunai (CASH)</option>
+          <option value="QRIS"{% if payment_method == "QRIS" %} selected{% endif %}>QRIS</option>
+          <option value="TRANSFER"{% if payment_method == "TRANSFER" %} selected{% endif %}>Transfer Bank</option>
+        </select>
+      </div>
+      <div class="form-group span-2">
+        <label for="paid_amount">Nominal Diterima (Rp)</label>
+        <input id="paid_amount" name="paid_amount" type="number" min="0" value="{{ paid_amount }}" required>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="summary-row">
+        <span>Total Akhir yang Harus Dibayar</span>
+        <strong data-total-display>{{ subtotal_label }}</strong>
+      </div>
+      <div class="summary-row">
+        <span>Kembalian</span>
+        <strong data-change-display>Rp 0</strong>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Bayar &amp; Selesai</button>
+      <a class="btn btn-secondary" href="/billing">Batal</a>
+    </div>
+  </form>
+</section>
+{% else %}
+<section class="card">
+  <div class="alert alert-info" role="status">
+    Tagihan ini belum dibayar. Hanya kasir atau admin yang dapat memproses pembayaran.
+  </div>
+</section>
+{% endif %}
+{% endblock %}

@@ -46,3 +46,4 @@ Berhenti sebelum mengeksekusi jika tindakan menyentuh salah satu hal berikut:
 - **Nol Pelonggaran Kontrak:** Dilarang mengubah `CONSTRAINTS.md`, menghapus test, atau menambah `#[allow(...)]` demi membuat build hijau.
 - **Keselamatan Klinis & PHI:** Setiap temuan `CRITICAL` dari `qa-auditor` atau `silent-failure-hunter` otomatis memblokir penyelesaian hingga diperbaiki tuntas.
 - **Minimalisme & YAGNI (`.agent/rules/minimalism-yagni.md`):** Terapkan *smallest complete diff* dan *stdlib/platform-first* pada setiap build, revisi, dan refactor—dengan prioritas tegas bahwa `clinical-safety.md` dan `rust-standards.md` selalu menang jika ada keraguan.
+- **Kebijakan MCP Global (`context7` vs `supabase`):** Gunakan **Context7 MCP** untuk mengecek dokumentasi terbaru `axum`/`sqlx`/`askama`/`htmx` saat build atau debugging. **Supabase MCP** diblokir di V1 (offline-first SQLite LAN & proteksi PHI) dan hanya boleh diaktifkan jika pengguna menyetujui *Delta Spec V2*.

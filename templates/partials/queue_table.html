@@ -1,0 +1,92 @@
+<section class="stats-grid" aria-label="Ringkasan antrean">
+  <div class="stat-card stat-brand">
+    <div class="stat-label">Total Pasien Hari Ini</div>
+    <div class="stat-value">{{ stats_total }}</div>
+  </div>
+  <div class="stat-card stat-info">
+    <div class="stat-label">Menunggu Asisten</div>
+    <div class="stat-value">{{ stats_waiting_assistant }}</div>
+  </div>
+  <div class="stat-card stat-warning">
+    <div class="stat-label">Menunggu Dokter</div>
+    <div class="stat-value">{{ stats_waiting_doctor }}</div>
+  </div>
+  <div class="stat-card stat-success">
+    <div class="stat-label">Menunggu Obat / Kasir</div>
+    <div class="stat-value">{{ stats_waiting_pharmacy_cashier }}</div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="toolbar">
+    <h2 class="card-title" style="margin: 0;">Papan Antrean</h2>
+    <span class="text-muted">Memperbarui otomatis tiap 15 detik</span>
+  </div>
+
+  {% if items.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada pasien dalam antrean hari ini</p>
+    <p class="page-subtitle">Silakan cari pasien lama atau daftarkan pasien baru untuk memulai antrean.</p>
+    {% if can_register_patient %}
+    <div style="margin-top: 14px;">
+      <a class="btn btn-primary" href="/patients">+ Daftarkan Pasien ke Antrean</a>
+    </div>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Antrean</th>
+          <th scope="col">No. RM</th>
+          <th scope="col">Nama Pasien</th>
+          <th scope="col">Status</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><strong>{{ item.queue_number }}</strong></td>
+          <td><code>{{ item.rm_number }}</code></td>
+          <td>
+            <a href="/patients/{{ item.patient_id }}"><strong>{{ item.patient_name }}</strong></a>
+            {% if item.has_allergies %}
+            <span class="badge badge-danger" style="margin-left: 6px;">Alergi</span>
+            {% endif %}
+          </td>
+          <td><span class="badge {{ item.badge_class }}">{{ item.status_label }}</span></td>
+          <td>
+            <div class="quick-actions">
+              {% if item.can_vitals %}
+              <a class="btn btn-primary" href="/vitals/{{ item.visit_id }}">Cek Tensi &amp; Vital</a>
+              {% endif %}
+              {% if item.can_emr %}
+              <a class="btn btn-primary" href="/emr/{{ item.visit_id }}">Periksa Dokter</a>
+              {% endif %}
+              {% if item.can_dispense %}
+              <a class="btn btn-primary" href="/pharmacy/dispense/{{ item.visit_id }}">Serahkan Obat</a>
+              {% endif %}
+              {% if item.can_pay %}
+              <a class="btn btn-primary" href="/billing/{{ item.visit_id }}">Bayar Kasir</a>
+              {% endif %}
+              {% if item.can_receipt %}
+              <a class="btn btn-secondary" href="/billing/{{ item.visit_id }}/receipt">Cetak Struk</a>
+              {% endif %}
+              {% if item.can_cancel %}
+              <form method="post" action="/visits/{{ item.visit_id }}/cancel" class="inline-form">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <input type="hidden" name="reason" value="Dibatalkan dari papan antrean">
+                <button type="submit" class="btn btn-secondary">Batal</button>
+              </form>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>

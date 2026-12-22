@@ -1,0 +1,72 @@
+{% extends "layouts/base.html" %}
+{% block title %}Pasien Baru{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Pendaftaran Pasien Baru</h1>
+    <p class="page-subtitle">Nomor Rekam Medis (RM) dibuat otomatis saat data disimpan.</p>
+  </div>
+  <a class="btn btn-secondary" href="/patients">Kembali ke Daftar Pasien</a>
+</div>
+
+<section class="card">
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  <form method="post" action="/patients">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid">
+      <div class="form-group span-2">
+        <label for="full_name">Nama Lengkap Pasien</label>
+        <input id="full_name" name="full_name" type="text" required value="{{ full_name }}" placeholder="Sesuai KTP/KK">
+      </div>
+      <div class="form-group">
+        <label for="birth_date">Tanggal Lahir</label>
+        <input id="birth_date" name="birth_date" type="date" required value="{{ birth_date }}">
+      </div>
+      <div class="form-group">
+        <label for="gender">Jenis Kelamin</label>
+        <select id="gender" name="gender" required>
+          <option value="L"{% if gender == "L" %} selected{% endif %}>Laki-laki</option>
+          <option value="P"{% if gender == "P" %} selected{% endif %}>Perempuan</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="phone">No. HP / WhatsApp</label>
+        <input id="phone" name="phone" type="tel" value="{{ phone }}" placeholder="0812-...">
+      </div>
+      <div class="form-group">
+        <label for="nik">NIK (Opsional)</label>
+        <input id="nik" name="nik" type="text" value="{{ nik }}" placeholder="16 digit NIK">
+      </div>
+      <div class="form-group span-2">
+        <label for="address">Alamat</label>
+        <input id="address" name="address" type="text" value="{{ address }}" placeholder="Alamat tempat tinggal">
+      </div>
+      <div class="form-group">
+        <label for="blood_type">Golongan Darah (Opsional)</label>
+        <select id="blood_type" name="blood_type">
+          <option value=""{% if blood_type == "" %} selected{% endif %}>Belum diketahui</option>
+          <option value="A"{% if blood_type == "A" %} selected{% endif %}>A</option>
+          <option value="B"{% if blood_type == "B" %} selected{% endif %}>B</option>
+          <option value="AB"{% if blood_type == "AB" %} selected{% endif %}>AB</option>
+          <option value="O"{% if blood_type == "O" %} selected{% endif %}>O</option>
+        </select>
+      </div>
+      <div class="form-group allergy-field">
+        <label for="allergies">Alergi Obat / Makanan (jika ada)</label>
+        <input id="allergies" name="allergies" type="text" value="{{ allergies }}" placeholder="Contoh: Amoxicillin, Ibuprofen">
+        <span class="form-hint">Akan ditampilkan sebagai peringatan merah di layar Dokter.</span>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Simpan Data Pasien</button>
+      <a class="btn btn-secondary" href="/patients">Batal</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

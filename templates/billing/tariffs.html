@@ -1,0 +1,79 @@
+{% extends "layouts/base.html" %}
+{% block title %}Daftar Tarif Tindakan{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Tarif Tindakan &amp; Jasa Medis</h1>
+    <p class="page-subtitle">Kelola daftar biaya konsultasi dan tindakan medis yang muncul di ruang dokter dan kasir.</p>
+  </div>
+  <a class="btn btn-secondary" href="/billing">Kembali ke Kasir</a>
+</div>
+
+{% if can_edit %}
+<section class="card">
+  <h2 class="card-title">Tambah Tarif Baru</h2>
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+  <form method="post" action="/billing/tariffs">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="name">Nama Tindakan / Layanan</label>
+        <input id="name" name="name" type="text" required placeholder="Contoh: Konsultasi Dokter Umum">
+      </div>
+      <div class="form-group">
+        <label for="code">Kode Tarif (Opsional)</label>
+        <input id="code" name="code" type="text" placeholder="Otomatis jika dikosongkan">
+      </div>
+      <div class="form-group">
+        <label for="price">Tarif (Rp)</label>
+        <input id="price" name="price" type="number" min="0" required value="0">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Simpan Tarif</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2 class="card-title">Daftar Tarif Tersedia</h2>
+  {% if tariffs.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada tarif tindakan</p>
+    <p class="page-subtitle">Tambahkan minimal satu tarif jasa dokter agar dapat dipilih saat pemeriksaan.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Kode</th>
+          <th scope="col">Nama Tindakan</th>
+          <th scope="col" class="text-right">Harga</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in tariffs %}
+        <tr>
+          <td><code>{{ t.code }}</code></td>
+          <td><strong>{{ t.name }}</strong></td>
+          <td class="text-right">{{ t.price_label }}</td>
+          <td>
+            {% if t.is_active %}
+            <span class="badge badge-success">Aktif</span>
+            {% else %}
+            <span class="badge badge-neutral">Nonaktif</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "layouts/base.html" %}
+{% block title %}Beranda{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Antrean Hari Ini</h1>
+    <p class="page-subtitle">Ringkasan layanan klinik tanggal {{ shell.today_display }}.</p>
+  </div>
+  {% if can_register_patient %}
+  <div class="quick-actions">
+    <a class="btn btn-primary" href="/patients/new">+ Pasien Baru</a>
+    <a class="btn btn-secondary" href="/patients">Cari &amp; Daftar Antrean</a>
+  </div>
+  {% endif %}
+</div>
+
+{% if show_pharmacy_alert %}
+<div class="alert alert-warning" role="status">
+  <strong>Peringatan Stok Obat:</strong>
+  {% if low_stock_count > 0 %}{{ low_stock_count }} obat stok menipis. {% endif %}
+  {% if expiring_soon_count > 0 %}{{ expiring_soon_count }} batch kedaluwarsa dalam &le; 60 hari. {% endif %}
+  {% if expired_stock_count > 0 %}{{ expired_stock_count }} batch sudah melewati tanggal kedaluwarsa. {% endif %}
+  {% if can_view_pharmacy %}
+  <a href="/pharmacy"><strong>Buka Farmasi &amp; Stok</strong></a>
+  {% endif %}
+</div>
+{% endif %}
+
+<div id="queue-board" hx-get="/queue/partial" hx-trigger="every 15s" hx-target="#queue-board" hx-swap="innerHTML">
+  {% include "partials/queue_table.html" %}
+</div>
+{% endblock %}

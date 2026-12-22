@@ -1,0 +1,105 @@
+{% extends "layouts/base.html" %}
+{% block title %}Cek Tanda Vital — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <p class="page-subtitle">{{ rm_number }} &bull; {{ gender_label }} &bull; Lahir {{ birth_date }} &bull; Kunjungan {{ visit_date }}</p>
+  </div>
+  <a class="btn btn-secondary" href="/vitals">Kembali ke Antrean Vital</a>
+</div>
+
+{% if has_allergies %}
+<div class="allergy-banner" role="alert">
+  PERINGATAN ALERGI SAAT INI: {{ current_allergies }}
+</div>
+{% endif %}
+
+<section class="card">
+  {% match form_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  <form method="post" action="/vitals/{{ visit_id }}">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="systolic_mmhg">Tekanan Darah Sistolik</label>
+        <div class="input-with-unit">
+          <input id="systolic_mmhg" name="systolic_mmhg" type="number" min="40" max="300" value="{{ systolic_mmhg }}" placeholder="120">
+          <span class="input-unit">mmHg</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="diastolic_mmhg">Tekanan Darah Diastolik</label>
+        <div class="input-with-unit">
+          <input id="diastolic_mmhg" name="diastolic_mmhg" type="number" min="20" max="200" value="{{ diastolic_mmhg }}" placeholder="80">
+          <span class="input-unit">mmHg</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="heart_rate_bpm">Denyut Nadi</label>
+        <div class="input-with-unit">
+          <input id="heart_rate_bpm" name="heart_rate_bpm" type="number" min="20" max="260" value="{{ heart_rate_bpm }}" placeholder="80">
+          <span class="input-unit">x/menit</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="temperature_c">Suhu Tubuh</label>
+        <div class="input-with-unit">
+          <input id="temperature_c" name="temperature_c" type="text" inputmode="decimal" value="{{ temperature_c }}" placeholder="36.5">
+          <span class="input-unit">&deg;C</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="respiratory_rate">Laju Napas</label>
+        <div class="input-with-unit">
+          <input id="respiratory_rate" name="respiratory_rate" type="number" min="5" max="80" value="{{ respiratory_rate }}" placeholder="18">
+          <span class="input-unit">x/menit</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="spo2_pct">Saturasi Oksigen (SpO2)</label>
+        <div class="input-with-unit">
+          <input id="spo2_pct" name="spo2_pct" type="number" min="50" max="100" value="{{ spo2_pct }}" placeholder="98">
+          <span class="input-unit">%</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="weight_kg">Berat Badan</label>
+        <div class="input-with-unit">
+          <input id="weight_kg" name="weight_kg" type="text" inputmode="decimal" value="{{ weight_kg }}" placeholder="60">
+          <span class="input-unit">kg</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="height_cm">Tinggi Badan</label>
+        <div class="input-with-unit">
+          <input id="height_cm" name="height_cm" type="text" inputmode="decimal" value="{{ height_cm }}" placeholder="165">
+          <span class="input-unit">cm</span>
+        </div>
+      </div>
+      <div class="form-group span-2">
+        <label for="chief_complaint">Keluhan Awal Pasien</label>
+        <input id="chief_complaint" name="chief_complaint" type="text" value="{{ chief_complaint }}" placeholder="Contoh: Demam sejak 2 hari lalu">
+      </div>
+      <div class="form-group span-2 allergy-field">
+        <label for="allergies">Alergi Obat / Makanan</label>
+        <input id="allergies" name="allergies" type="text" value="{{ allergies }}" placeholder="Kosongkan jika tidak ada alergi">
+        <span class="form-hint">Perubahan di sini langsung memperbarui peringatan alergi pada profil pasien.</span>
+      </div>
+      <div class="form-group span-2">
+        <label for="notes">Catatan Tambahan Asisten (Opsional)</label>
+        <textarea id="notes" name="notes" placeholder="Catatan singkat sebelum masuk ruang dokter">{{ notes }}</textarea>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Simpan &amp; Kirim ke Antrean Dokter</button>
+      <a class="btn btn-secondary" href="/vitals">Batal</a>
+    </div>
+  </form>
+</section>
+{% endblock %}
