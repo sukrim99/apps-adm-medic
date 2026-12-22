@@ -69,5 +69,7 @@ cargo build --release
 
 ## Kontrak Kualitas & Workflow Agentic
 
+- **Master Orchestrator:** Gunakan `.agent/agents/medic-orchestrator.md` (workflow `/dev`) untuk mengatur seluruh siklus build, revisi, bugfix, audit, rilis LAN, dan handoff.
+
 - **Quality Bar & Floor Guard:** Baca `CONSTRAINTS.md` sebelum menulis kode. Jalankan `powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Mode task` sebelum menandai tugas selesai.
 - **Workflow & Sub-Agent:** Ikuti SOP di `.agent/workflows/` (`build-slice`, `verify`, `review-diff`, `handoff`) dan pembagian peran di `.agent/agents/`.

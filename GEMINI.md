@@ -1,6 +1,10 @@
 # GEMINI.md — Router Agen Lokal `apps-adm-medic`
 
-Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAINTS.md`. Baca keduanya sebelum menulis kode.
+Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAINTS.md`.
+
+## Master Orchestrator (Koordinator Default)
+
+- **Koordinator Seluruh Siklus Dev:** Gunakan `.agent/agents/medic-orchestrator.md` (atau slash command `/dev` di `.agent/workflows/dev.md`) sebagai pengatur utama untuk **build fitur, revisi, bugfix, refactor, review, rilis LAN, dan handoff**.
 
 ## Aturan Teknis & Klinis (`.agent/rules/`)
 
@@ -9,6 +13,7 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 
 ## Routing Agentic Workflow (`.agent/workflows/`)
 
+- **Entry-point tunggal (otomatis pilih alur):** `.agent/workflows/dev.md` (`/dev`)
 - **Eksekusi 1 tugas vertical slice (TDD):** `.agent/workflows/build-slice.md` (`/build-slice`)
 - **Perbaikan error build/borrow checker:** `.agent/workflows/rust-fix.md` (`/rust-fix`)
 - **Review diff 3 sumbu + Clinical/PHI:** `.agent/workflows/review-diff.md` (`/review-diff`)
@@ -21,6 +26,7 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 
 ## Spesialis Sub-Agent (`.agent/agents/`)
 
+- `medic-orchestrator.md` — **Master Orchestrator** (mengatur seluruh siklus dev, revisi, delegasi, & approval gate).
 - `rust-backend.md` — Axum, SQLx SQLite WAL, FEFO, RBAC, Argon2id, CSRF, integration tests.
 - `clinical-ui.md` — Askama, `app.css`/`print.css`, HTMX lokal, UX ramah awam, cetak thermal/A4.
 - `rust-build-resolver.md` — Perbaikan bedah error `cargo check`, clippy, dan borrow checker.
