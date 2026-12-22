@@ -1,0 +1,4 @@
+{
+  "exclude": ["backups/", "target/"],
+  "deprioritize": ["scripts/", ".agent/"]
+}

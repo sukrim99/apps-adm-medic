@@ -46,4 +46,13 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 ## Efisiensi Konteks & Terminal
 
 - Muat hanya 1 bagian dokumen `docs/` dan 1–2 skill yang relevan dengan tugas aktif di `tasks/todo.md`.
-- Jika `rtk` tersedia di terminal, gunakan untuk meringkas output `cargo` / `git` yang panjang; jika `graphify` / `codegraph` sudah terindeks, query graf dulu sebelum scan folder mentah.
+- Jika `rtk` tersedia di terminal, gunakan untuk meringkas output `cargo` / `git` yang panjang; jalankan `/handoff` setiap 1–2 vertical slice agar *residual context* tetap ramping.
+
+<!-- CODEGRAPH_START -->
+## CodeGraph (Wajib untuk Main Agent & Sub-Agent)
+
+Repositori ini memiliki indeks `.codegraph/` (`codegraph.json` aktif). Gunakan CodeGraph **sebelum** `grep`/`find` atau `Read` manual pada kode Rust:
+- **MCP tool:** Panggil `codegraph_explore` untuk mendapatkan kode sumber bernomor baris siap-edit + *call path* (termasuk rute Axum) + *blast radius* dalam 1 panggilan. Perlakukan hasilnya sebagai sudah dibaca; jangan `Read`/`grep` ulang kecuali muncul banner `⚠️` staleness.
+- **CLI fallback (sub-agent / non-MCP):** `codegraph explore "<simbol atau pertanyaan>"`, serta `git diff --name-only | codegraph affected --stdin --quiet` untuk melacak test terdampak.
+- **File non-kode (`docs/*.md`, `migrations/*.sql`, `templates/*.html`):** Baca langsung tanpa memanggil CodeGraph.
+<!-- CODEGRAPH_END -->

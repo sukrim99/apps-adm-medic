@@ -28,3 +28,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Local CodeGraph index (binary SQLite, auto-synced per machine)
+.codegraph/
+.codegraph-wsl/
