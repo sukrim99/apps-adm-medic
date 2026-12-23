@@ -254,7 +254,7 @@ async fn pharmacy_batches_opname_alerts_and_rbac() {
     let (_, dash_after) = get_text(&app, "/", &asst_cookie).await;
     assert!(dash_after.contains("1 obat stok menipis"));
 
-    // 4. RBAC: Receptionist 403 on GET /pharmacy; Doctor read-only (200 GET, 403 POST)
+    // 4. RBAC: Receptionist 403 on GET /pharmacy; Doctor has full management access
     let (resep_st, _) = get_text(&app, "/pharmacy", &resep_cookie).await;
     assert_eq!(resep_st, StatusCode::FORBIDDEN);
 
@@ -270,7 +270,7 @@ async fn pharmacy_batches_opname_alerts_and_rbac() {
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::SEE_OTHER
     );
     assert_eq!(
         post_form(
@@ -281,7 +281,7 @@ async fn pharmacy_batches_opname_alerts_and_rbac() {
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::SEE_OTHER
     );
     assert_eq!(
         post_form(
@@ -292,6 +292,242 @@ async fn pharmacy_batches_opname_alerts_and_rbac() {
         )
         .await
         .status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn pharmacy_quick_stock_in_edit_soft_deactivate_and_activate() {
+    let (app, pool) = setup().await;
+    let (admin_cookie, admin_csrf) = login(&app, "admin").await;
+    let (doc_cookie, doc_csrf) = login(&app, "dokter").await;
+    let (asst_cookie, asst_csrf) = login(&app, "asisten").await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+
+    let ed = today_wib_plus_days(180);
+
+    // Create medicine as Admin
+    let create_resp = post_form(
+        &app,
+        "/pharmacy/medicines",
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&name=Ibuprofen+400mg&code=&unit=tablet&category=Analgesik&sell_price=4000&min_stock=10"),
+    )
+    .await;
+    assert_eq!(create_resp.status(), StatusCode::SEE_OTHER);
+
+    // Quick stock-in works for Admin, Doctor, and Assistant
+    for (cookie, csrf, batch, qty) in [
+        (&admin_cookie, &admin_csrf, "B-ADM", 10),
+        (&doc_cookie, &doc_csrf, "B-DOC", 15),
+        (&asst_cookie, &asst_csrf, "B-AST", 20),
+    ] {
+        let resp = post_form(
+            &app,
+            "/pharmacy/stock-in",
+            cookie,
+            format!("_csrf={csrf}&medicine_id=1&batch_number={batch}&expiry_date={ed}&buy_price=2000&qty={qty}"),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "batch {batch}");
+    }
+
+    // Receptionist forbidden on quick stock-in, edit, deactivate, activate
+    assert_eq!(
+        post_form(
+            &app,
+            "/pharmacy/stock-in",
+            &resep_cookie,
+            format!("_csrf={resep_csrf}&medicine_id=1&batch_number=B-RSP&expiry_date={ed}&buy_price=2000&qty=5"),
+        )
+        .await
+        .status(),
         StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_form(
+            &app,
+            "/pharmacy/medicines/1/edit",
+            &resep_cookie,
+            format!("_csrf={resep_csrf}&name=Blocked&unit=tablet&category=Umum&sell_price=1000&min_stock=1"),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_form(
+            &app,
+            "/pharmacy/medicines/1/deactivate",
+            &resep_cookie,
+            format!("_csrf={resep_csrf}"),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_form(
+            &app,
+            "/pharmacy/medicines/1/activate",
+            &resep_cookie,
+            format!("_csrf={resep_csrf}"),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Edit medicine as Assistant (index source) and Doctor (detail source)
+    let edit_idx = post_form(
+        &app,
+        "/pharmacy/medicines/1/edit",
+        &asst_cookie,
+        format!("_csrf={asst_csrf}&name=Ibuprofen+400+MG&unit=kaplet&category=Antinyeri&sell_price=4500&min_stock=12&source=index"),
+    )
+    .await;
+    assert_eq!(edit_idx.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        edit_idx.headers().get(header::LOCATION).unwrap(),
+        "/pharmacy?tab=stok&msg=updated"
+    );
+
+    let edit_detail = post_form(
+        &app,
+        "/pharmacy/medicines/1/edit",
+        &doc_cookie,
+        format!("_csrf={doc_csrf}&name=Ibuprofen+400mg+Klinik&unit=kaplet&category=Analgesik&sell_price=5000&min_stock=8"),
+    )
+    .await;
+    assert_eq!(edit_detail.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        edit_detail.headers().get(header::LOCATION).unwrap(),
+        "/pharmacy/medicines/1?msg=updated"
+    );
+
+    // Seed an existing prescription item referencing medicine #1 to confirm soft-deactivate keeps it intact
+    let now = apps_adm_medic::domain::now_wib();
+    let today = apps_adm_medic::domain::today_wib();
+    let patient_id: i64 = sqlx::query_scalar(
+        "INSERT INTO patients (rm_number, full_name, birth_date, gender, created_at, updated_at)
+         VALUES ('RM-000100', 'Pasien Resep', '1990-01-01', 'L', ?1, ?1) RETURNING id;",
+    )
+    .bind(&now)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let visit_id: i64 = sqlx::query_scalar(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, created_by, created_at, updated_at)
+         VALUES (?1, 'A-001', ?2, 'EXAMINED', 1, ?3, ?3) RETURNING id;",
+    )
+    .bind(&today)
+    .bind(patient_id)
+    .bind(&now)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let rx_id: i64 = sqlx::query_scalar(
+        "INSERT INTO prescriptions (visit_id, status, created_by, created_at)
+         VALUES (?1, 'PENDING', 1, ?2) RETURNING id;",
+    )
+    .bind(visit_id)
+    .bind(&now)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO prescription_items (prescription_id, medicine_id, qty, dosage_instruction, unit_price_snapshot)
+         VALUES (?1, 1, 6, '3x1', 5000);",
+    )
+    .bind(rx_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Soft-deactivate medicine #1
+    let deact = post_form(
+        &app,
+        "/pharmacy/medicines/1/deactivate",
+        &admin_cookie,
+        format!("_csrf={admin_csrf}"),
+    )
+    .await;
+    assert_eq!(deact.status(), StatusCode::SEE_OTHER);
+
+    let is_active_after_deact: i64 =
+        sqlx::query_scalar("SELECT is_active FROM medicines WHERE id = 1;")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(is_active_after_deact, 0);
+
+    // Existing prescription item remains intact
+    let rx_item_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM prescription_items WHERE medicine_id = 1;")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rx_item_count, 1);
+
+    // Stock-in rejected with 409 while inactive (both detail and quick routes)
+    let blocked_detail = post_form(
+        &app,
+        "/pharmacy/medicines/1/stock-in",
+        &asst_cookie,
+        format!("_csrf={asst_csrf}&batch_number=B-OFF&expiry_date={ed}&buy_price=2000&qty=5"),
+    )
+    .await;
+    assert_eq!(blocked_detail.status(), StatusCode::CONFLICT);
+
+    let blocked_quick = post_form(
+        &app,
+        "/pharmacy/stock-in",
+        &doc_cookie,
+        format!("_csrf={doc_csrf}&medicine_id=1&batch_number=B-OFF2&expiry_date={ed}&buy_price=2000&qty=5"),
+    )
+    .await;
+    assert_eq!(blocked_quick.status(), StatusCode::CONFLICT);
+
+    // Reactivate medicine #1 -> stock-in works again
+    let react = post_form(
+        &app,
+        "/pharmacy/medicines/1/activate",
+        &doc_cookie,
+        format!("_csrf={doc_csrf}"),
+    )
+    .await;
+    assert_eq!(react.status(), StatusCode::SEE_OTHER);
+
+    let is_active_after_react: i64 =
+        sqlx::query_scalar("SELECT is_active FROM medicines WHERE id = 1;")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(is_active_after_react, 1);
+
+    let stock_after_react = post_form(
+        &app,
+        "/pharmacy/stock-in",
+        &asst_cookie,
+        format!("_csrf={asst_csrf}&medicine_id=1&batch_number=B-BACK&expiry_date={ed}&buy_price=2000&qty=5"),
+    )
+    .await;
+    assert_eq!(stock_after_react.status(), StatusCode::SEE_OTHER);
+
+    // Audit trail contains update/deactivate/activate actions
+    let audit_actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_logs WHERE action IN ('MEDICINE_UPDATE', 'MEDICINE_DEACTIVATE', 'MEDICINE_ACTIVATE') ORDER BY id ASC;",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit_actions,
+        vec![
+            "MEDICINE_UPDATE",
+            "MEDICINE_UPDATE",
+            "MEDICINE_DEACTIVATE",
+            "MEDICINE_ACTIVATE"
+        ]
     );
 }

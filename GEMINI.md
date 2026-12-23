@@ -10,7 +10,32 @@ Instruksi proyek tunggal berada di `AGENTS.md` dan kontrak kualitas di `CONSTRAI
 
 - **Standar Rust & TDD:** `.agent/rules/rust-standards.md`
 - **Keselamatan Klinis & Proteksi PHI:** `.agent/rules/clinical-safety.md`
-- **Minimalisme & YAGNI (adaptasi Ponytail):** `.agent/rules/minimalism-yagni.md`
+- **Minimalisme Spesifik Proyek:** `.agent/rules/minimalism-yagni.md` *(pelengkap aturan proyek di atas skill global `ponytail`)*
+
+## Disiplin Ngoding Global (Wajib Aktif Saat Menulis/Mengubah Kode)
+
+Sebelum mengedit, menulis, me-refactor, atau me-review kode apa pun, aktifkan dan ikuti dua skill global berikut sesuai pembagian perannya:
+
+1. **`karpathy-guidelines` — Disiplin Proses & Scope (Sebelum & Selama Ngoding)**
+   - **Kapan aktif:** Setiap tugas menulis fitur, bugfix, atau refactor.
+   - **Fokus utama:**
+     - **Think Before Coding:** Nyatakan asumsi dan trade-off secara eksplisit; berhenti dan bertanya jika spesifikasi ambigu.
+     - **Surgical Changes:** Sentuh hanya baris/file yang terkait langsung dengan tugas; jangan merapikan atau me-refactor kode sekitar yang tidak diminta.
+     - **Goal-Driven Execution:** Ubah tugas menjadi target terverifikasi (tulis test yang gagal dulu / definisikan perintah cek), lalu iterasi sampai hijau.
+
+2. **`ponytail` — Disiplin Minimalisme Kode & Anti-Overengineering (Default: `full`)**
+   - **Kapan aktif:** Setiap kali merancang implementasi, memilih dependensi, menulis kode baru, atau me-review diff.
+   - **Fokus utama:**
+     - Terapkan *decision ladder* sebelum menulis kode baru: cek apakah memang perlu ada → pakai pola/helper yang sudah ada di repo → pakai stdlib/fitur bawaan platform → pakai dependensi yang sudah terpasang → tulis kode seminimal mungkin yang bekerja.
+     - **Batas keras:** Jangan pernah memangkas validasi di batas input, error handling pencegah kehilangan data, keamanan (RBAC/CSRF/PHI), atau aksesibilitas demi memperpendek kode.
+     - Jalankan `/ponytail-review` pada diff sebelum menyatakan tugas selesai (atau `/ponytail-audit` saat meninjau modul secara menyeluruh).
+
+### Urutan Eksekusi Standar Saat Ngoding
+
+1. Baca kode terdampak & petakan *blast radius* (via CodeGraph).
+2. Terapkan `karpathy-guidelines` untuk mengunci asumsi, scope bedah (*surgical*), dan kriteria test.
+3. Terapkan `ponytail` untuk memilih implementasi paling ringkas tanpa menambah abstraksi/dependensi spekulatif.
+4. Verifikasi dengan test suite + `/ponytail-review` sebelum lapor selesai.
 
 ## Routing Agentic Workflow (`.agent/workflows/`)
 

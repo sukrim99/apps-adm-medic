@@ -3,89 +3,131 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Farmasi &amp; Stok Obat</h1>
-    <p class="page-subtitle">Pantau ketersediaan obat, batch kedaluwarsa, dan kartu stok.</p>
+    <h1 class="page-title">Farmasi &amp; Stok Obat (FEFO)</h1>
+    <p class="page-subtitle">Serahkan obat resep dengan pemotongan batch kedaluwarsa terdekat secara otomatis.</p>
   </div>
-  <a class="btn btn-primary" href="/pharmacy/dispense">Antrean Penyerahan Obat</a>
+  {% if can_manage %}
+  <div class="quick-actions">
+    <button type="button" class="btn btn-primary" data-toggle-panel="#quick-stock-in-panel" aria-expanded="false" aria-controls="quick-stock-in-panel">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Tambah Stok Masuk</span>
+    </button>
+    <button type="button" class="btn btn-secondary" data-toggle-panel="#new-medicine-panel" aria-expanded="false" aria-controls="new-medicine-panel">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8M8 12h8"/></svg>
+      <span>Tambah Master Obat</span>
+    </button>
+  </div>
+  {% endif %}
 </div>
 
-<section class="stats-grid" aria-label="Peringatan stok obat">
-  <div class="stat-card stat-warning">
-    <div class="stat-label">Obat Stok Menipis</div>
-    <div class="stat-value">{{ low_stock_count }}</div>
-  </div>
-  <div class="stat-card stat-info">
-    <div class="stat-label">Segera Kedaluwarsa (&le; 60 hari)</div>
-    <div class="stat-value">{{ expiring_soon_count }}</div>
-  </div>
-  <div class="stat-card stat-brand">
-    <div class="stat-label">Batch Sudah Kedaluwarsa</div>
-    <div class="stat-value">{{ expired_stock_count }}</div>
-  </div>
-  <div class="stat-card stat-success">
-    <div class="stat-label">Total Jenis Obat Aktif</div>
-    <div class="stat-value">{{ medicines.len() }}</div>
-  </div>
-</section>
-
-{% if !expiring_batches.is_empty() %}
-<section class="card">
-  <h2 class="card-title">Perlu Perhatian: Batch Kedaluwarsa / &le; 60 Hari</h2>
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th scope="col">Obat</th>
-          <th scope="col">No. Batch</th>
-          <th scope="col">Kedaluwarsa</th>
-          <th scope="col">Sisa</th>
-          <th scope="col">Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for b in expiring_batches %}
-        <tr>
-          <td><a href="/pharmacy/medicines/{{ b.medicine_id }}"><strong>{{ b.medicine_name }}</strong></a></td>
-          <td><code>{{ b.batch_number }}</code></td>
-          <td>{{ b.expiry_date }}</td>
-          <td>{{ b.qty_remaining }} {{ b.unit }}</td>
-          <td>
-            {% if b.is_expired %}
-            <span class="badge badge-danger">Kedaluwarsa</span>
-            {% else %}
-            <span class="badge badge-warning">Segera ED</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-{% endif %}
+{% match form_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
 
 {% if can_manage %}
-<section class="card">
-  <h2 class="card-title">Tambah Master Obat Baru</h2>
-  {% match form_error %}
-  {% when Some with (msg) %}
-  <div class="alert alert-danger" role="alert">{{ msg }}</div>
-  {% when None %}
-  {% endmatch %}
-  <form method="post" action="/pharmacy/medicines">
+<section id="quick-stock-in-panel" class="card card-accent" data-pharmacy-panel hidden>
+  <div class="card-head">
+    <h2 class="card-title">Tambah Stok Masuk (Batch Baru)</h2>
+    <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#quick-stock-in-panel" aria-label="Tutup form stok masuk">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form method="post" action="/pharmacy/stock-in" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <div class="form-grid">
+    <div class="form-grid-3">
+      <div class="form-group span-2">
+        <label for="qs_medicine_id">Pilih Obat *</label>
+        <select id="qs_medicine_id" name="medicine_id" required>
+          <option value="">— Pilih nama obat —</option>
+          {% for m in medicines %}
+          <option value="{{ m.id }}">{{ m.name }} ({{ m.unit }}) — Stok: {{ m.active_stock }}</option>
+          {% endfor %}
+        </select>
+      </div>
       <div class="form-group">
-        <label for="name">Nama Obat</label>
+        <label for="qs_batch_number">Nomor Batch *</label>
+        <input id="qs_batch_number" name="batch_number" type="text" class="mono" required placeholder="Mis. B2026-01">
+      </div>
+      <div class="form-group">
+        <label for="qs_expiry_date">Tanggal Kedaluwarsa *</label>
+        <input id="qs_expiry_date" name="expiry_date" type="date" required>
+      </div>
+      <div class="form-group">
+        <label for="qs_qty">Jumlah Masuk *</label>
+        <input id="qs_qty" name="qty" type="number" min="1" class="mono" required placeholder="Mis. 100">
+      </div>
+      <div class="form-group">
+        <label for="qs_buy_price">Harga Beli (Rp)</label>
+        <input id="qs_buy_price" name="buy_price" type="number" min="0" class="mono" value="0">
+      </div>
+    </div>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary">Simpan Stok Masuk</button>
+    </div>
+  </form>
+</section>
+
+<section id="edit-medicine-panel" class="card card-accent" data-pharmacy-panel hidden>
+  <div class="card-head">
+    <h2 class="card-title">Ubah Data Master Obat</h2>
+    <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#edit-medicine-panel" aria-label="Tutup form ubah obat">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form id="edit-medicine-form" method="post" action="/pharmacy/medicines/0/edit" class="form-stack">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <input type="hidden" name="source" value="index">
+    <div class="form-grid-3">
+      <div class="form-group span-2">
+        <label for="em_name">Nama Obat *</label>
+        <input id="em_name" name="name" type="text" required>
+      </div>
+      <div class="form-group">
+        <label for="em_unit">Satuan *</label>
+        <input id="em_unit" name="unit" type="text" required>
+      </div>
+      <div class="form-group">
+        <label for="em_category">Kategori</label>
+        <input id="em_category" name="category" type="text">
+      </div>
+      <div class="form-group">
+        <label for="em_sell_price">Harga Jual (Rp)</label>
+        <input id="em_sell_price" name="sell_price" type="number" min="0" class="mono" required>
+      </div>
+      <div class="form-group">
+        <label for="em_min_stock">Batas Stok Minimum</label>
+        <input id="em_min_stock" name="min_stock" type="number" min="0" class="mono" required>
+      </div>
+    </div>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+    </div>
+  </form>
+</section>
+
+<section id="new-medicine-panel" class="card card-accent" data-pharmacy-panel hidden>
+  <div class="card-head">
+    <h2 class="card-title">Tambah Master Obat Baru</h2>
+    <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#new-medicine-panel" aria-label="Tutup form obat">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form method="post" action="/pharmacy/medicines" class="form-stack">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-grid-3">
+      <div class="form-group">
+        <label for="name">Nama Obat *</label>
         <input id="name" name="name" type="text" required placeholder="Contoh: Paracetamol 500 mg">
       </div>
       <div class="form-group">
         <label for="code">Kode Obat (Opsional)</label>
-        <input id="code" name="code" type="text" placeholder="Otomatis jika dikosongkan">
+        <input id="code" name="code" type="text" class="mono" placeholder="Otomatis jika dikosongkan">
       </div>
       <div class="form-group">
-        <label for="unit">Satuan</label>
-        <input id="unit" name="unit" type="text" required placeholder="tablet / kapsul / botol / strip">
+        <label for="unit">Satuan *</label>
+        <input id="unit" name="unit" type="text" required placeholder="tablet / kapsul / botol">
       </div>
       <div class="form-group">
         <label for="category">Kategori</label>
@@ -93,65 +135,310 @@
       </div>
       <div class="form-group">
         <label for="sell_price">Harga Jual (Rp)</label>
-        <input id="sell_price" name="sell_price" type="number" min="0" required value="0">
+        <input id="sell_price" name="sell_price" type="number" min="0" class="mono" required value="0">
       </div>
       <div class="form-group">
         <label for="min_stock">Batas Stok Minimum</label>
-        <input id="min_stock" name="min_stock" type="number" min="0" required value="10">
+        <input id="min_stock" name="min_stock" type="number" min="0" class="mono" required value="10">
       </div>
     </div>
-    <button type="submit" class="btn btn-primary">Simpan Obat Baru</button>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary">Simpan Obat Baru</button>
+    </div>
   </form>
 </section>
 {% endif %}
 
-<section class="card">
-  <h2 class="card-title">Daftar Master Obat</h2>
-  {% if medicines.is_empty() %}
-  <div class="empty-state">
-    <p class="empty-state-title">Belum ada data obat</p>
-    <p class="page-subtitle">Tambahkan master obat terlebih dahulu untuk mulai mencatat stok per batch.</p>
-  </div>
-  {% else %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th scope="col">Kode</th>
-          <th scope="col">Nama Obat</th>
-          <th scope="col">Harga Jual</th>
-          <th scope="col">Stok Aktif</th>
-          <th scope="col">ED Terdekat</th>
-          <th scope="col">Status</th>
-          <th scope="col">Aksi</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for m in medicines %}
-        <tr>
-          <td><code>{{ m.code }}</code></td>
-          <td><strong>{{ m.name }}</strong><br><span class="text-muted">{{ m.category }} &bull; Min: {{ m.min_stock }} {{ m.unit }}</span></td>
-          <td>{{ m.sell_price_label }}</td>
-          <td>
-            <strong>{{ m.active_stock }} {{ m.unit }}</strong>
-            {% if m.expired_stock > 0 %}
-            <br><span class="badge badge-danger">{{ m.expired_stock }} ED</span>
+<div class="tabs-bar" role="tablist" aria-label="Menu Farmasi">
+  <button id="tab-btn-resep" type="button" class="tab-btn{% if active_tab == "resep" %} is-active{% endif %}" data-tab-btn="#tab-resep" role="tab" aria-controls="tab-resep" aria-selected="{% if active_tab == "resep" %}true{% else %}false{% endif %}" tabindex="{% if active_tab == "resep" %}0{% else %}-1{% endif %}">
+    Antrean Resep ({{ pending_rx.len() }})
+  </button>
+  <button id="tab-btn-stok" type="button" class="tab-btn{% if active_tab == "stok" %} is-active{% endif %}" data-tab-btn="#tab-stok" role="tab" aria-controls="tab-stok" aria-selected="{% if active_tab == "stok" %}true{% else %}false{% endif %}" tabindex="{% if active_tab == "stok" %}0{% else %}-1{% endif %}">
+    Master Obat &amp; Batch FEFO ({{ medicines.len() }})
+  </button>
+</div>
+
+<section id="tab-resep" class="split-5-7" role="tabpanel" aria-labelledby="tab-btn-resep"{% if active_tab != "resep" %} hidden{% endif %}>
+  <div class="table-card">
+    <div class="table-card-head">
+      <h2 class="card-title-sm">Menunggu Penyerahan Obat</h2>
+    </div>
+    {% if pending_rx.is_empty() %}
+    <div class="empty-state">
+      <p class="empty-state-title">Tidak ada resep yang menunggu</p>
+      <p class="page-subtitle">Resep baru dari ruang dokter akan langsung tampil di sini.</p>
+    </div>
+    {% else %}
+    <div class="rx-queue-list">
+      {% for rx in pending_rx %}
+      <a href="/pharmacy/dispense/{{ rx.visit_id }}" class="rx-queue-item{% if rx.is_selected %} is-selected{% endif %}">
+        <div>
+          <div class="flex-wrap-gap">
+            <span class="mono" style="font-weight:700;color:var(--pt);">{{ rx.queue_number }}</span>
+            <span class="cell-title">{{ rx.patient_name }}</span>
+            {% if rx.has_allergies %}
+            <span class="badge badge-danger">Alergi</span>
             {% endif %}
-          </td>
-          <td>{{ m.nearest_expiry }}</td>
-          <td>
-            {% if m.is_low_stock %}
-            <span class="badge badge-warning">Stok Menipis</span>
-            {% else %}
-            <span class="badge badge-success">Aman</span>
-            {% endif %}
-          </td>
-          <td><a class="btn btn-secondary" href="/pharmacy/medicines/{{ m.id }}">Kelola Stok</a></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+          </div>
+          <p class="cell-sub mono m-0">{{ rx.rm_number }} &middot; {{ rx.item_count }} item obat &middot; {{ rx.created_time }}</p>
+        </div>
+        <span class="badge badge-warning">Siap Diserahkan</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
   </div>
+
+  <div class="card">
+    {% match selected_rx %}
+    {% when Some with (sel) %}
+    {% if sel.has_allergies %}
+    <div class="allergy-banner mb-3" role="alert">
+      <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <div>
+        <p class="allergy-banner-title">PERINGATAN ALERGI PASIEN</p>
+        <span>{{ sel.allergies }}</span>
+      </div>
+    </div>
+    {% endif %}
+    {% if sel.has_shortage %}
+    <div class="alert alert-danger mb-3" role="alert">
+      Stok obat aktif belum mencukupi. Tambah stok batch terlebih dahulu sebelum menyerahkan obat.
+    </div>
+    {% endif %}
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">Detail Resep &mdash; {{ sel.patient_name }} ({{ sel.queue_number }})</h2>
+        <p class="page-subtitle">Diresepkan oleh {{ sel.doctor_name }} &middot; Diagnosa: {{ sel.diagnosis }}</p>
+      </div>
+    </div>
+    <div class="table-card mb-3">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Nama Obat</th>
+              <th scope="col">Jumlah &amp; Aturan</th>
+              <th scope="col">Batch FEFO Terpotong</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for it in sel.items %}
+            <tr>
+              <td>
+                <div class="cell-title">{{ it.medicine_name }}</div>
+                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}</div>
+              </td>
+              <td>
+                <div class="mono" style="font-weight:600;">{{ it.qty }} {{ it.unit }}</div>
+                <div class="cell-sub">{{ it.dosage_instruction }}</div>
+              </td>
+              <td>
+                {% if it.is_short %}
+                <span class="badge badge-danger">Stok aktif kurang</span>
+                {% else %}
+                <span class="batch-pill">{{ it.batch_plan }}</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="toolbar">
+      <p class="text-muted m-0">Pemotongan stok tercatat otomatis ke kartu stok dalam sekali simpan.</p>
+      {% if sel.can_dispense %}
+      <form method="post" action="/pharmacy/dispense/{{ sel.visit_id }}" class="inline-form">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <button type="submit" class="btn btn-primary">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>Serahkan Obat</span>
+        </button>
+      </form>
+      {% else %}
+      <a class="btn btn-secondary" href="/pharmacy/dispense/{{ sel.visit_id }}">Buka Detail Resep</a>
+      {% endif %}
+    </div>
+    {% when None %}
+    <div class="empty-state">
+      <p class="empty-state-title">Belum ada resep yang dipilih</p>
+      <p class="page-subtitle">Pilih resep pasien dari panel kiri atau kelola stok obat pada tab Master Obat &amp; Batch FEFO.</p>
+    </div>
+    {% endmatch %}
+  </div>
+</section>
+
+<section id="tab-stok" class="section-spacer" role="tabpanel" aria-labelledby="tab-btn-stok"{% if active_tab != "stok" %} hidden{% endif %}>
+  <section class="stats-grid" aria-label="Peringatan stok obat">
+    <article class="stat-card">
+      <div class="stat-head">
+        <h2 class="stat-label m-0">Obat Stok Menipis</h2>
+        <svg class="ico-lg ico-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+      </div>
+      <div class="stat-value">{{ low_stock_count }}</div>
+    </article>
+    <article class="stat-card">
+      <div class="stat-head">
+        <h2 class="stat-label m-0">Segera ED (&le; 60 hari)</h2>
+        <svg class="ico-lg ico-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      </div>
+      <div class="stat-value">{{ expiring_soon_count }}</div>
+    </article>
+    <article class="stat-card">
+      <div class="stat-head">
+        <h2 class="stat-label m-0">Batch Kedaluwarsa</h2>
+        <svg class="ico-lg ico-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+      </div>
+      <div class="stat-value">{{ expired_stock_count }}</div>
+    </article>
+    <article class="stat-card">
+      <div class="stat-head">
+        <h2 class="stat-label m-0">Total Jenis Obat</h2>
+        <svg class="ico-lg ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>
+      </div>
+      <div class="stat-value">{{ medicines.len() }}</div>
+    </article>
+  </section>
+
+  {% if !expiring_batches.is_empty() %}
+  <section class="table-card">
+    <div class="table-card-head">
+      <h2 class="card-title-sm">Perlu Perhatian: Batch Kedaluwarsa / &le; 60 Hari</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Obat</th>
+            <th scope="col">No. Batch</th>
+            <th scope="col">Kedaluwarsa</th>
+            <th scope="col">Sisa</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for b in expiring_batches %}
+          <tr>
+            <td><a href="/pharmacy/medicines/{{ b.medicine_id }}" class="cell-title">{{ b.medicine_name }}</a></td>
+            <td><span class="batch-pill">{{ b.batch_number }}</span></td>
+            <td class="mono">{{ b.expiry_date }}</td>
+            <td class="mono">{{ b.qty_remaining }} {{ b.unit }}</td>
+            <td>
+              {% if b.is_expired %}
+              <span class="badge badge-danger">Kedaluwarsa</span>
+              {% else %}
+              <span class="badge badge-warning">Mendekati Exp</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="table-card">
+    <div class="table-card-head">
+      <h2 class="card-title-sm">Daftar Master Obat &amp; Peringatan Stok</h2>
+      <span class="label-sm">Urutan Batch: FEFO (Kedaluwarsa Terdekat)</span>
+    </div>
+    {% if medicines.is_empty() %}
+    <div class="empty-state">
+      <p class="empty-state-title">Belum ada data obat</p>
+      <p class="page-subtitle">Tambahkan master obat terlebih dahulu untuk mulai mencatat stok per batch.</p>
+    </div>
+    {% else %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Kode &amp; Nama Obat</th>
+            <th scope="col">Harga Jual</th>
+            <th scope="col">Total Stok</th>
+            <th scope="col">ED Terdekat</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="text-right">Aksi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for m in medicines %}
+          <tr>
+            <td>
+              <span class="cell-title">{{ m.name }}</span>
+              <span class="mono text-muted" style="margin-left:6px;font-size:.75rem;">{{ m.code }}</span>
+              <div class="cell-sub">{{ m.category }} &bull; Min: {{ m.min_stock }} {{ m.unit }}</div>
+            </td>
+            <td class="mono">{{ m.sell_price_label }}</td>
+            <td>
+              <span class="mono{% if m.is_low_stock %} text-danger{% endif %}" style="font-weight:600;">{{ m.active_stock }} {{ m.unit }}</span>
+              {% if m.expired_stock > 0 %}
+              <span class="badge badge-danger" style="margin-left:6px;">{{ m.expired_stock }} ED</span>
+              {% endif %}
+            </td>
+            <td class="mono{% if m.is_expiring_soon %} text-warning{% else %} text-muted{% endif %}">{{ m.nearest_expiry }}</td>
+            <td>
+              {% if m.is_low_stock %}
+              <span class="badge badge-danger">Stok Kritis</span>
+              {% else if m.is_expiring_soon %}
+              <span class="badge badge-warning">Mendekati Exp</span>
+              {% else %}
+              <span class="badge badge-success">Stok Aman</span>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              <div class="quick-actions" style="justify-content:flex-end;">
+                {% if can_manage %}
+                <button type="button" class="btn btn-secondary btn-sm" data-quick-stock="{{ m.id }}" aria-label="Tambah stok {{ m.name }}">+ Stok</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-edit-medicine data-id="{{ m.id }}" data-name="{{ m.name }}" data-unit="{{ m.unit }}" data-category="{{ m.category }}" data-price="{{ m.sell_price }}" data-min="{{ m.min_stock }}" aria-label="Ubah data {{ m.name }}">Ubah</button>
+                {% endif %}
+                <a class="btn btn-secondary btn-sm" href="/pharmacy/medicines/{{ m.id }}" aria-label="Kelola stok {{ m.name }}">Kelola Stok</a>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  {% if can_manage && !inactive_medicines.is_empty() %}
+  <details class="card">
+    <summary class="card-title-sm details-summary">Obat Nonaktif ({{ inactive_medicines.len() }})</summary>
+    <div class="table-wrap mt-3">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Kode &amp; Nama Obat</th>
+            <th scope="col">Kategori</th>
+            <th scope="col">Harga Jual</th>
+            <th scope="col" class="text-right">Aksi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for im in inactive_medicines %}
+          <tr>
+            <td>
+              <span class="cell-title">{{ im.name }}</span>
+              <span class="mono text-muted" style="margin-left:6px;font-size:.75rem;">{{ im.code }}</span>
+              <div class="cell-sub">Satuan: {{ im.unit }}</div>
+            </td>
+            <td>{{ im.category }}</td>
+            <td class="mono">{{ im.sell_price_label }}</td>
+            <td class="text-right">
+              <form method="post" action="/pharmacy/medicines/{{ im.id }}/activate" class="inline-form">
+                <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+                <button type="submit" class="btn btn-primary btn-sm">Aktifkan Kembali</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
   {% endif %}
 </section>
 {% endblock %}

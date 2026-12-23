@@ -1,11 +1,11 @@
 {% if patients.is_empty() %}
 <tr>
-  <td colspan="6">
+  <td colspan="5">
     <div class="empty-state">
       <p class="empty-state-title">Data pasien tidak ditemukan</p>
       <p class="page-subtitle">Periksa kata kunci pencarian atau daftarkan sebagai pasien baru.</p>
       {% if can_register %}
-      <div style="margin-top: 12px;">
+      <div class="mt-3">
         <a class="btn btn-primary" href="/patients/new">+ Daftarkan Pasien Baru</a>
       </div>
       {% endif %}
@@ -15,17 +15,43 @@
 {% else %}
 {% for p in patients %}
 <tr>
-  <td><code>{{ p.rm_number }}</code></td>
+  <td><span class="mono text-brand" style="font-weight:600;">{{ p.rm_number }}</span></td>
   <td>
-    <a href="/patients/{{ p.id }}"><strong>{{ p.full_name }}</strong></a>
-    {% if p.has_allergies %}
-    <span class="badge badge-danger" style="margin-left: 6px;">Alergi</span>
+    <div class="flex-wrap-gap">
+      <a href="/patients/{{ p.id }}" class="cell-title">{{ p.full_name }}</a>
+      <span class="text-muted">{{ p.gender_age }}</span>
+      {% if p.has_allergies %}
+      <span class="badge badge-danger">
+        <svg class="ico-sm" style="width:13px;height:13px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span>Alergi: {{ p.allergies }}</span>
+      </span>
+      {% endif %}
+    </div>
+    {% if !p.nik.is_empty() %}
+    <div class="cell-sub mono">NIK: {{ p.nik }}</div>
     {% endif %}
   </td>
-  <td>{{ p.birth_date }}</td>
-  <td>{{ p.gender_label }}</td>
-  <td>{% if p.phone.is_empty() %}-{% else %}{{ p.phone }}{% endif %}</td>
-  <td><a class="btn btn-secondary" href="/patients/{{ p.id }}">Buka &amp; Daftar</a></td>
+  <td>
+    <div class="mono" style="font-size:.8125rem;">{% if p.phone.is_empty() %}-{% else %}{{ p.phone }}{% endif %}</div>
+    {% if !p.address.is_empty() %}
+    <div class="cell-sub">{{ p.address }}</div>
+    {% endif %}
+  </td>
+  <td class="mono text-muted">{{ p.last_visit_display }}</td>
+  <td class="text-right">
+    {% if !p.today_queue.is_empty() %}
+    <span class="badge badge-brand">Sudah di Antrean {{ p.today_queue }}</span>
+    {% else if can_register %}
+    <form method="post" action="/visits" class="inline-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="patient_id" value="{{ p.id }}">
+      <input type="hidden" name="chief_complaint" value="">
+      <button type="submit" class="btn btn-primary" aria-label="Daftarkan kunjungan {{ p.full_name }}">Daftarkan Kunjungan</button>
+    </form>
+    {% else %}
+    <a class="btn btn-secondary" href="/patients/{{ p.id }}">Lihat Profil</a>
+    {% endif %}
+  </td>
 </tr>
 {% endfor %}
 {% endif %}

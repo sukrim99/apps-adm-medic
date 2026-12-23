@@ -1,26 +1,82 @@
 {% extends "layouts/auth_base.html" %}
 {% block title %}Masuk{% endblock %}
+{% block auth_clinic_name %}{{ clinic_name }}{% endblock %}
+{% block auth_lan_address %}{{ lan_address }}{% endblock %}
 {% block content %}
-<h1 class="auth-brand">{{ clinic_name }}</h1>
-<p class="auth-desc">Silakan masuk menggunakan akun staf klinik Anda.</p>
-
-{% match error_message %}
-{% when Some with (msg) %}
-<div class="alert alert-danger" role="alert">{{ msg }}</div>
-{% when None %}
-{% endmatch %}
-
-<form method="post" action="/login">
-  <div class="form-group">
-    <label for="username">Nama Pengguna</label>
-    <input id="username" name="username" type="text" required autofocus autocomplete="username" value="{{ username }}">
+<section class="auth-card auth-card-login">
+  <div class="mb-3">
+    <h1 class="auth-brand">Masuk ke Sistem Klinik</h1>
+    <p class="auth-desc m-0 mt-2">Pilih peran kerja Anda lalu masukkan nama pengguna dan kata sandi.</p>
   </div>
 
-  <div class="form-group">
-    <label for="password">Kata Sandi</label>
-    <input id="password" name="password" type="password" required autocomplete="current-password">
+  <div class="form-group mb-3">
+    <span class="form-label">Pilih Peran Login</span>
+    <div class="role-grid" role="radiogroup" aria-label="Pilih Peran Login">
+      <button type="button" class="role-card is-active" role="radio" data-login-role="admin_dokter" aria-checked="true" tabindex="0">
+        <span class="role-card-head">
+          <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <svg class="ico role-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        </span>
+        <span class="role-title">Admin / Dokter</span>
+        <span class="role-desc">Akses Penuh &middot; Rekam Medis, Stok &amp; Pengaturan</span>
+      </button>
+
+      <button type="button" class="role-card" role="radio" data-login-role="asisten_resepsionis" aria-checked="false" tabindex="-1">
+        <span class="role-card-head">
+          <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6 6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6 6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
+          <svg class="ico role-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        </span>
+        <span class="role-title">Asisten / Resepsionis</span>
+        <span class="role-desc">Daftar, Vital, Farmasi &amp; Kasir</span>
+      </button>
+    </div>
   </div>
 
-  <button type="submit" class="btn btn-primary btn-block">Masuk</button>
-</form>
+  {% match error_message %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  <form method="post" action="/login" class="form-stack">
+    <div class="form-group">
+      <label for="username">Nama Pengguna</label>
+      <div class="input-ico-wrap">
+        <svg class="ico input-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <input id="username" name="username" type="text" required autofocus autocomplete="username" value="{{ username }}" placeholder="Contoh: dr.hendra atau admin">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <div class="toolbar">
+        <label for="password">Kata Sandi</label>
+        <span class="label-sm">Shift Hari Ini</span>
+      </div>
+      <div class="input-ico-wrap has-pw">
+        <svg class="ico input-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Masukkan kata sandi">
+        <button type="button" class="pw-toggle" data-toggle-password="#password" aria-label="Tampilkan kata sandi" aria-pressed="false">
+          <svg class="ico" data-pw-eye viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="ico" data-pw-eye-off hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <input type="hidden" name="remember_present" value="1">
+    <label class="check-plain" for="remember_shift">
+      <input id="remember_shift" name="remember_shift" type="checkbox" value="1" checked>
+      <span>Tetap masuk di perangkat ini selama shift hari ini</span>
+    </label>
+
+    <button type="submit" class="btn btn-primary btn-block mt-2">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+      <span data-login-submit-label>Masuk sebagai Admin / Dokter</span>
+    </button>
+  </form>
+
+  <div class="auth-card-foot">
+    <span class="label-sm">Lupa kata sandi? Hubungi Admin Klinik.</span>
+    <span class="mono label-sm">v1.0 LAN</span>
+  </div>
+</section>
 {% endblock %}

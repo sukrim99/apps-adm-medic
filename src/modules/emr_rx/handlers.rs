@@ -3,10 +3,14 @@ use axum::extract::{Path, RawForm, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 
-use crate::domain::{format_rupiah, today_wib, PatientId, Role, VisitId, VisitStatus};
+use crate::domain::{
+    format_date_short_id, format_gender_age, format_rupiah, format_time_wib, today_wib, PatientId,
+    Role, VisitId, VisitStatus,
+};
 use crate::error::AppError;
 use crate::modules::emr_rx::repo::{
-    self, parse_rx_rows, parse_tariff_ids, EmrSaveInput, EmrVisitDetailRow,
+    self, parse_custom_service_rows, parse_rx_rows, parse_tariff_ids, CustomServiceInput,
+    EmrSaveInput, EmrVisitDetailRow,
 };
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::csrf::verify_csrf;
@@ -35,19 +39,21 @@ struct EmrIndexTemplate {
 
 struct VitalsSnapshotView {
     bp: String,
-    heart_rate: String,
     temperature: String,
-    resp_rate: String,
+    temp_is_fever: bool,
+    hr_rr: String,
     spo2: String,
     weight_height: String,
     notes: String,
 }
 
-struct TariffOptionView {
-    id: i64,
+struct TariffPresetView {
     name: String,
-    price_label: String,
-    selected: bool,
+}
+
+struct ServiceRowView {
+    name: String,
+    price: i64,
 }
 
 struct MedicineOptionView {
@@ -68,7 +74,6 @@ struct PriorVisitView {
     visit_date: String,
     assessment: String,
     plan: String,
-    revision_no: i64,
 }
 
 #[derive(Template)]
@@ -79,11 +84,11 @@ struct EmrDetailTemplate {
     form_error: Option<String>,
     visit_id: i64,
     queue_number: String,
-    visit_date: String,
     rm_number: String,
     patient_name: String,
-    birth_date: String,
-    gender_label: &'static str,
+    gender_age: String,
+    blood_type_label: String,
+    vitals_meta_label: String,
     has_allergies: bool,
     allergies: String,
     chief_complaint: String,
@@ -94,7 +99,10 @@ struct EmrDetailTemplate {
     assessment: String,
     icd10_code: String,
     plan: String,
-    tariffs: Vec<TariffOptionView>,
+    tariff_presets: Vec<TariffPresetView>,
+    preset_prices_json: String,
+    service_rows: Vec<ServiceRowView>,
+    service_subtotal_label: String,
     medicines: Vec<MedicineOptionView>,
     rx_items: Vec<ExistingRxItemView>,
     history: Vec<PriorVisitView>,
@@ -112,7 +120,7 @@ struct DraftFormValues {
     assessment: String,
     icd10_code: String,
     plan: String,
-    selected_tariffs: Vec<i64>,
+    service_rows: Vec<ServiceRowView>,
     rx_items: Vec<ExistingRxItemView>,
 }
 
@@ -149,33 +157,32 @@ fn build_vitals_snapshot(detail: &EmrVisitDetailRow) -> Option<VitalsSnapshotVie
         (None, Some(dia)) => format!("{dia} mmHg"),
         (None, None) => "-".to_string(),
     };
-    let heart_rate = detail
-        .heart_rate_bpm
-        .map(|v| format!("{v} x/menit"))
-        .unwrap_or_else(|| "-".to_string());
+    let temp_is_fever = detail.temperature_c.map(|t| t >= 37.5).unwrap_or(false);
     let temperature = detail
         .temperature_c
         .map(|v| format!("{v:.1} °C"))
         .unwrap_or_else(|| "-".to_string());
-    let resp_rate = detail
-        .respiratory_rate
-        .map(|v| format!("{v} x/menit"))
-        .unwrap_or_else(|| "-".to_string());
+    let hr_rr = match (detail.heart_rate_bpm, detail.respiratory_rate) {
+        (Some(h), Some(r)) => format!("{h} / {r} x/mnt"),
+        (Some(h), None) => format!("{h} / - x/mnt"),
+        (None, Some(r)) => format!("- / {r} x/mnt"),
+        (None, None) => "-".to_string(),
+    };
     let spo2 = detail
         .spo2_pct
         .map(|v| format!("{v}%"))
         .unwrap_or_else(|| "-".to_string());
     let weight_height = match (detail.weight_kg, detail.height_cm) {
-        (Some(w), Some(h)) => format!("{w:.1} kg / {h:.1} cm"),
+        (Some(w), Some(h)) => format!("{w:.0} kg / {h:.0} cm"),
         (Some(w), None) => format!("{w:.1} kg"),
-        (None, Some(h)) => format!("{h:.1} cm"),
+        (None, Some(h)) => format!("{h:.0} cm"),
         (None, None) => "-".to_string(),
     };
     Some(VitalsSnapshotView {
         bp,
-        heart_rate,
         temperature,
-        resp_rate,
+        temp_is_fever,
+        hr_rr,
         spo2,
         weight_height,
         notes: detail.vitals_notes.clone().unwrap_or_default(),
@@ -227,6 +234,54 @@ fn build_draft_rx_preview(
     items
 }
 
+fn build_draft_service_preview(names: &[String], prices: &[String]) -> Vec<ServiceRowView> {
+    let count = names.len().max(prices.len());
+    let mut rows = Vec::new();
+    for idx in 0..count {
+        let name = names.get(idx).map(String::as_str).unwrap_or("").trim();
+        let price_raw = prices.get(idx).map(String::as_str).unwrap_or("").trim();
+        if name.is_empty() && price_raw.is_empty() {
+            continue;
+        }
+        rows.push(ServiceRowView {
+            name: name.to_string(),
+            price: price_raw.parse::<i64>().unwrap_or(0),
+        });
+    }
+    rows
+}
+
+fn json_escape_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn build_preset_prices_json(tariffs: &[repo::TariffRow]) -> String {
+    let mut out = String::from("{");
+    for (idx, t) in tariffs.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&json_escape_str(&t.name));
+        out.push_str("\":");
+        out.push_str(&t.price.to_string());
+    }
+    out.push('}');
+    out
+}
+
 async fn render_detail_response(
     state: &AppState,
     user: &AuthUser,
@@ -245,76 +300,105 @@ async fn render_detail_response(
     let history_rows =
         repo::list_prior_visits(&state.pool, PatientId(detail.patient_id), visit_id).await?;
 
-    let (subjective, objective, assessment, icd10_code, plan, selected_tariffs, rx_items) =
-        match draft {
-            Some(d) => (
-                d.subjective,
-                d.objective,
-                d.assessment,
-                d.icd10_code,
-                d.plan,
-                d.selected_tariffs,
-                d.rx_items,
-            ),
-            None => {
-                let latest = repo::get_latest_soap(&state.pool, visit_id).await?;
-                let selected = repo::list_selected_tariff_ids(&state.pool, visit_id).await?;
-                let rx_rows = repo::list_existing_rx_items(&state.pool, visit_id).await?;
-                let rx = rx_rows
+    let (subjective, objective, assessment, icd10_code, plan, service_rows, rx_items) = match draft
+    {
+        Some(d) => (
+            d.subjective,
+            d.objective,
+            d.assessment,
+            d.icd10_code,
+            d.plan,
+            d.service_rows,
+            d.rx_items,
+        ),
+        None => {
+            let latest = repo::get_latest_soap(&state.pool, visit_id).await?;
+            let existing_svcs = repo::list_existing_service_items(&state.pool, visit_id).await?;
+            let svc_rows = if !existing_svcs.is_empty() {
+                existing_svcs
                     .into_iter()
-                    .map(|r| ExistingRxItemView {
-                        medicine_id: r.medicine_id,
-                        qty: r.qty,
-                        dosage_instruction: r.dosage_instruction,
+                    .map(|s| ServiceRowView {
+                        name: s.item_name,
+                        price: s.unit_price,
                     })
-                    .collect();
-                match latest {
-                    Some(soap) => (
-                        soap.subjective,
-                        soap.objective,
-                        soap.assessment,
-                        soap.icd10_code,
-                        soap.plan,
-                        selected,
-                        rx,
-                    ),
-                    None => (
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        selected,
-                        rx,
-                    ),
-                }
+                    .collect()
+            } else if let Some(first_tariff) = tariff_rows.first() {
+                vec![ServiceRowView {
+                    name: first_tariff.name.clone(),
+                    price: first_tariff.price,
+                }]
+            } else {
+                vec![ServiceRowView {
+                    name: "Konsultasi Dokter Umum".to_string(),
+                    price: 0,
+                }]
+            };
+            let rx_rows = repo::list_existing_rx_items(&state.pool, visit_id).await?;
+            let rx = rx_rows
+                .into_iter()
+                .map(|r| ExistingRxItemView {
+                    medicine_id: r.medicine_id,
+                    qty: r.qty,
+                    dosage_instruction: r.dosage_instruction,
+                })
+                .collect();
+            match latest {
+                Some(soap) => (
+                    soap.subjective,
+                    soap.objective,
+                    soap.assessment,
+                    soap.icd10_code,
+                    soap.plan,
+                    svc_rows,
+                    rx,
+                ),
+                None => (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    svc_rows,
+                    rx,
+                ),
             }
-        };
+        }
+    };
 
-    let tariffs = tariff_rows
+    let service_subtotal: i64 = service_rows.iter().map(|s| s.price.max(0)).sum();
+    let preset_prices_json = build_preset_prices_json(&tariff_rows);
+    let tariff_presets = tariff_rows
         .into_iter()
-        .map(|t| TariffOptionView {
-            id: t.id,
-            name: t.name,
-            price_label: format_rupiah(t.price),
-            selected: selected_tariffs.contains(&t.id),
-        })
+        .map(|t| TariffPresetView { name: t.name })
         .collect();
 
     let history = history_rows
         .into_iter()
         .map(|h| PriorVisitView {
-            visit_date: h.visit_date,
+            visit_date: format_date_short_id(&h.visit_date),
             assessment: h.assessment,
             plan: h.plan,
-            revision_no: h.revision_no,
         })
         .collect();
 
-    let gender_label = if detail.gender == "P" {
-        "Perempuan"
+    let today = today_wib();
+    let gender_age = format_gender_age(&detail.gender, &detail.birth_date, &today);
+    let blood_type_label = if detail.blood_type.trim().is_empty() {
+        "-".to_string()
     } else {
-        "Laki-laki"
+        detail.blood_type.clone()
+    };
+    let vitals_meta_label = match (
+        detail.vitals_recorder_name.as_deref(),
+        detail.vitals_recorded_at.as_deref(),
+    ) {
+        (Some(name), Some(ts)) => {
+            format!(
+                "Pemeriksaan awal dicatat oleh {name} pukul {}",
+                format_time_wib(ts)
+            )
+        }
+        _ => format!("Kunjungan {}", format_date_short_id(&detail.visit_date)),
     };
     let has_allergies = !detail.allergies.trim().is_empty();
     let vitals_summary = build_vitals_snapshot(&detail);
@@ -327,11 +411,11 @@ async fn render_detail_response(
             form_error,
             visit_id: detail.visit_id,
             queue_number: detail.queue_number,
-            visit_date: detail.visit_date,
             rm_number: detail.rm_number,
             patient_name: detail.patient_name,
-            birth_date: detail.birth_date,
-            gender_label,
+            gender_age,
+            blood_type_label,
+            vitals_meta_label,
             has_allergies,
             allergies: detail.allergies,
             chief_complaint: detail.chief_complaint,
@@ -342,7 +426,10 @@ async fn render_detail_response(
             assessment,
             icd10_code,
             plan,
-            tariffs,
+            tariff_presets,
+            preset_prices_json,
+            service_rows,
+            service_subtotal_label: format_rupiah(service_subtotal),
             medicines,
             rx_items,
             history,
@@ -355,7 +442,7 @@ pub async fn emr_index(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     let clinic_name = load_clinic_name(&state.pool).await?;
     let rows = repo::list_emr_queue(&state.pool, &today_wib()).await?;
     let mut items = Vec::with_capacity(rows.len());
@@ -387,7 +474,7 @@ pub async fn emr_rx_row(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     let medicines = load_medicine_views(&state).await?;
     Ok(HtmlTemplate(RxRowTemplate { medicines }).into_response())
 }
@@ -397,7 +484,7 @@ pub async fn emr_detail_page(
     user: AuthUser,
     Path(visit_id): Path<i64>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     render_detail_response(&state, &user, VisitId(visit_id), None, None, StatusCode::OK).await
 }
 
@@ -408,7 +495,7 @@ pub async fn emr_submit(
     Path(visit_id): Path<i64>,
     raw_form: RawForm,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     let pairs = parse_form_pairs(&raw_form.0);
     verify_csrf(&user, &headers, first_opt_value(&pairs, "_csrf"))?;
 
@@ -418,17 +505,19 @@ pub async fn emr_submit(
     let icd10_code = first_value(&pairs, "icd10_code");
     let plan = first_value(&pairs, "plan");
     let raw_tariffs = all_values(&pairs, "service_tariff_id");
+    let raw_custom_names = all_values(&pairs, "custom_service_name");
+    let raw_custom_prices = all_values(&pairs, "custom_service_price");
     let raw_med_ids = all_values(&pairs, "medicine_id");
     let raw_qtys = all_values(&pairs, "rx_qty");
     let raw_dosages = all_values(&pairs, "rx_dosage");
 
-    let draft_for_error = |selected_tariffs: Vec<i64>| DraftFormValues {
+    let draft_for_error = || DraftFormValues {
         subjective: subjective.clone(),
         objective: objective.clone(),
         assessment: assessment.clone(),
         icd10_code: icd10_code.clone(),
         plan: plan.clone(),
-        selected_tariffs,
+        service_rows: build_draft_service_preview(&raw_custom_names, &raw_custom_prices),
         rx_items: build_draft_rx_preview(&raw_med_ids, &raw_qtys, &raw_dosages),
     };
 
@@ -439,7 +528,7 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error(Vec::new())),
+                Some(draft_for_error()),
                 Some(msg),
                 StatusCode::BAD_REQUEST,
             )
@@ -448,6 +537,23 @@ pub async fn emr_submit(
         Err(err) => return Err(err),
     };
 
+    let custom_services: Vec<CustomServiceInput> =
+        match parse_custom_service_rows(&raw_custom_names, &raw_custom_prices) {
+            Ok(items) => items,
+            Err(AppError::Validation(msg)) => {
+                return render_detail_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    Some(draft_for_error()),
+                    Some(msg),
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+            }
+            Err(err) => return Err(err),
+        };
+
     let rx_items = match parse_rx_rows(&raw_med_ids, &raw_qtys, &raw_dosages) {
         Ok(items) => items,
         Err(AppError::Validation(msg)) => {
@@ -455,7 +561,7 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error(service_tariff_ids)),
+                Some(draft_for_error()),
                 Some(msg),
                 StatusCode::BAD_REQUEST,
             )
@@ -470,7 +576,8 @@ pub async fn emr_submit(
         assessment: assessment.clone(),
         icd10_code: icd10_code.clone(),
         plan: plan.clone(),
-        service_tariff_ids: service_tariff_ids.clone(),
+        service_tariff_ids,
+        custom_services,
         rx_items,
     };
 
@@ -481,7 +588,7 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error(service_tariff_ids)),
+                Some(draft_for_error()),
                 Some(msg),
                 StatusCode::BAD_REQUEST,
             )
@@ -492,7 +599,7 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error(service_tariff_ids)),
+                Some(draft_for_error()),
                 Some(msg),
                 StatusCode::CONFLICT,
             )

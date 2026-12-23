@@ -29,6 +29,7 @@ pub struct EmrVisitDetailRow {
     pub patient_name: String,
     pub birth_date: String,
     pub gender: String,
+    pub blood_type: String,
     pub allergies: String,
     pub has_vitals: i64,
     pub systolic_mmhg: Option<i64>,
@@ -40,6 +41,8 @@ pub struct EmrVisitDetailRow {
     pub height_cm: Option<f64>,
     pub spo2_pct: Option<i64>,
     pub vitals_notes: Option<String>,
+    pub vitals_recorded_at: Option<String>,
+    pub vitals_recorder_name: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -90,6 +93,19 @@ pub struct RxItemInput {
     pub dosage_instruction: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomServiceInput {
+    pub name: String,
+    pub price: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ExistingServiceItemRow {
+    pub item_ref_id: i64,
+    pub item_name: String,
+    pub unit_price: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct EmrSaveInput {
     pub subjective: String,
@@ -98,6 +114,7 @@ pub struct EmrSaveInput {
     pub icd10_code: String,
     pub plan: String,
     pub service_tariff_ids: Vec<i64>,
+    pub custom_services: Vec<CustomServiceInput>,
     pub rx_items: Vec<RxItemInput>,
 }
 
@@ -128,6 +145,52 @@ pub fn parse_tariff_ids(raw_ids: &[String]) -> Result<Vec<i64>, AppError> {
         }
     }
     Ok(selected)
+}
+
+pub fn parse_custom_service_rows(
+    names: &[String],
+    prices: &[String],
+) -> Result<Vec<CustomServiceInput>, AppError> {
+    if names.len() != prices.len() {
+        return Err(AppError::Validation(
+            "Data baris tindakan tidak lengkap. Silakan muat ulang halaman.".to_string(),
+        ));
+    }
+    let mut items = Vec::new();
+    for idx in 0..names.len() {
+        let name = names[idx].trim();
+        let price_raw = prices[idx].trim();
+        if name.is_empty() && price_raw.is_empty() {
+            continue;
+        }
+        let row_num = idx + 1;
+        if name.is_empty() {
+            return Err(AppError::Validation(format!(
+                "Baris tindakan #{row_num}: nama tindakan atau jasa wajib diisi."
+            )));
+        }
+        let price = if price_raw.is_empty() {
+            return Err(AppError::Validation(format!(
+                "Baris tindakan #{row_num}: tarif wajib diisi (isi 0 jika gratis)."
+            )));
+        } else {
+            price_raw.parse::<i64>().map_err(|_| {
+                AppError::Validation(format!(
+                    "Baris tindakan #{row_num}: tarif harus berupa angka Rupiah bulat."
+                ))
+            })?
+        };
+        if price < 0 {
+            return Err(AppError::Validation(format!(
+                "Baris tindakan #{row_num}: tarif tidak boleh negatif."
+            )));
+        }
+        items.push(CustomServiceInput {
+            name: name.to_string(),
+            price,
+        });
+    }
+    Ok(items)
 }
 
 pub fn parse_rx_rows(
@@ -253,14 +316,17 @@ pub async fn get_emr_visit_detail(
     let row = sqlx::query_as::<_, EmrVisitDetailRow>(
         "SELECT v.id AS visit_id, v.queue_number, v.visit_date, v.status, v.chief_complaint,
                 p.id AS patient_id, p.rm_number, p.full_name AS patient_name,
-                p.birth_date, p.gender, p.allergies,
+                p.birth_date, p.gender, p.blood_type, p.allergies,
                 CASE WHEN vt.id IS NOT NULL THEN 1 ELSE 0 END AS has_vitals,
                 vt.systolic_mmhg, vt.diastolic_mmhg, vt.heart_rate_bpm, vt.temperature_c,
                 vt.respiratory_rate, vt.weight_kg, vt.height_cm, vt.spo2_pct,
-                vt.notes AS vitals_notes
+                vt.notes AS vitals_notes,
+                vt.recorded_at AS vitals_recorded_at,
+                u_vt.full_name AS vitals_recorder_name
          FROM visits v
          INNER JOIN patients p ON p.id = v.patient_id
          LEFT JOIN vitals vt ON vt.visit_id = v.id
+         LEFT JOIN users u_vt ON u_vt.id = vt.recorded_by
          WHERE v.id = ?1;",
     )
     .bind(visit_id.0)
@@ -307,12 +373,12 @@ pub async fn list_active_tariffs(pool: &SqlitePool) -> Result<Vec<TariffRow>, Ap
     Ok(rows)
 }
 
-pub async fn list_selected_tariff_ids(
+pub async fn list_existing_service_items(
     pool: &SqlitePool,
     visit_id: VisitId,
-) -> Result<Vec<i64>, AppError> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT ii.item_ref_id
+) -> Result<Vec<ExistingServiceItemRow>, AppError> {
+    let rows = sqlx::query_as::<_, ExistingServiceItemRow>(
+        "SELECT ii.item_ref_id, ii.item_name, ii.unit_price
          FROM invoice_items ii
          INNER JOIN invoices i ON i.id = ii.invoice_id
          WHERE i.visit_id = ?1 AND ii.item_type = 'SERVICE'
@@ -321,7 +387,7 @@ pub async fn list_selected_tariff_ids(
     .bind(visit_id.0)
     .fetch_all(pool)
     .await?;
-    Ok(ids)
+    Ok(rows)
 }
 
 pub async fn list_medicine_options(
@@ -703,6 +769,31 @@ pub async fn save_emr_and_rx(
         .await?;
     }
 
+    for svc in &input.custom_services {
+        subtotal = subtotal.checked_add(svc.price).ok_or_else(|| {
+            AppError::Validation("Total biaya melebihi batas yang didukung.".to_string())
+        })?;
+        let trimmed_name = svc.name.trim();
+        let matched_tariff_id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM service_tariffs WHERE is_active = 1 AND lower(trim(name)) = lower(?1) LIMIT 1;",
+        )
+        .bind(trimmed_name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO invoice_items (
+                invoice_id, item_type, item_ref_id, item_name, qty, unit_price, line_total
+             ) VALUES (?1, 'SERVICE', ?2, ?3, 1, ?4, ?5);",
+        )
+        .bind(invoice_id)
+        .bind(matched_tariff_id.unwrap_or(0))
+        .bind(trimmed_name)
+        .bind(svc.price)
+        .bind(svc.price)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     for (item, med) in &medicines {
         let line_total = item.qty.checked_mul(med.sell_price).ok_or_else(|| {
             AppError::Validation("Total harga obat melebihi batas yang didukung.".to_string())
@@ -836,9 +927,31 @@ mod tests {
             icd10_code: "".to_string(),
             plan: "".to_string(),
             service_tariff_ids: Vec::new(),
+            custom_services: Vec::new(),
             rx_items: Vec::new(),
         };
         assert!(validate_emr_input(&input).is_err());
+    }
+
+    #[test]
+    fn parses_custom_service_rows_and_rejects_invalid() {
+        let names = vec![
+            "".to_string(),
+            "Konsultasi Dokter Umum".to_string(),
+            "Kontrol Gratis".to_string(),
+        ];
+        let prices = vec!["".to_string(), "50000".to_string(), "0".to_string()];
+        let parsed = parse_custom_service_rows(&names, &prices).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "Konsultasi Dokter Umum");
+        assert_eq!(parsed[0].price, 50000);
+        assert_eq!(parsed[1].name, "Kontrol Gratis");
+        assert_eq!(parsed[1].price, 0);
+
+        assert!(parse_custom_service_rows(&["Nebulizer".to_string()], &[" ".to_string()]).is_err());
+        assert!(parse_custom_service_rows(&["Jasa".to_string()], &["-1000".to_string()]).is_err());
+        assert!(parse_custom_service_rows(&["Jasa".to_string()], &["abc".to_string()]).is_err());
+        assert!(parse_custom_service_rows(&["".to_string()], &["50000".to_string()]).is_err());
     }
 
     #[test]

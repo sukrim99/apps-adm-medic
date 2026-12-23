@@ -4,7 +4,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use crate::domain::{today_wib, PatientId, Role, VisitId, VisitStatus};
+use crate::domain::{
+    format_date_short_id, format_gender_age, today_wib, PatientId, Role, VisitId, VisitStatus,
+};
 use crate::error::AppError;
 use crate::modules::patients_queue::repo;
 use crate::web::auth::{require_role, AuthUser};
@@ -35,6 +37,8 @@ pub struct PatientForm {
     nik: Option<String>,
     blood_type: Option<String>,
     allergies: Option<String>,
+    chief_complaint: Option<String>,
+    register_visit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -55,11 +59,15 @@ pub struct CancelVisitForm {
 struct PatientListItem {
     id: i64,
     rm_number: String,
+    nik: String,
     full_name: String,
-    birth_date: String,
-    gender_label: &'static str,
+    gender_age: String,
     phone: String,
+    address: String,
+    allergies: String,
     has_allergies: bool,
+    last_visit_display: String,
+    today_queue: String,
 }
 
 struct VisitHistoryView {
@@ -76,6 +84,8 @@ struct PatientsIndexTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     query: String,
+    next_rm_preview: String,
+    csrf_token: String,
     patients: Vec<PatientListItem>,
     can_register: bool,
 }
@@ -83,6 +93,7 @@ struct PatientsIndexTemplate {
 #[derive(Template)]
 #[template(path = "patients/_rows.html")]
 struct PatientsRowsTemplate {
+    csrf_token: String,
     patients: Vec<PatientListItem>,
     can_register: bool,
 }
@@ -126,20 +137,34 @@ struct PatientDetailTemplate {
     visits: Vec<VisitHistoryView>,
 }
 
-fn to_patient_items(rows: Vec<repo::PatientRow>) -> Vec<PatientListItem> {
+fn to_patient_items(rows: Vec<repo::PatientListRow>, today: &str) -> Vec<PatientListItem> {
     rows.into_iter()
-        .map(|r| PatientListItem {
-            id: r.id,
-            rm_number: r.rm_number,
-            full_name: r.full_name,
-            birth_date: r.birth_date,
-            gender_label: if r.gender == "P" {
-                "Perempuan"
-            } else {
-                "Laki-laki"
-            },
-            phone: r.phone,
-            has_allergies: !r.allergies.trim().is_empty(),
+        .map(|r| {
+            let gender_age = format_gender_age(&r.gender, &r.birth_date, today);
+            let allergies = r.allergies.trim().to_string();
+            let has_allergies = !allergies.is_empty();
+            let last_visit_display = match (
+                r.last_visit_date.as_deref(),
+                r.today_queue_number.as_deref(),
+            ) {
+                (Some(d), Some(q)) => format!("{} ({q})", format_date_short_id(d)),
+                (Some(d), None) => format_date_short_id(d),
+                (None, Some(q)) => format!("Hari ini ({q})"),
+                (None, None) => "Belum pernah".to_string(),
+            };
+            PatientListItem {
+                id: r.id,
+                rm_number: r.rm_number,
+                nik: r.nik.unwrap_or_default(),
+                full_name: r.full_name,
+                gender_age,
+                phone: r.phone,
+                address: r.address,
+                allergies,
+                has_allergies,
+                last_visit_display,
+                today_queue: r.today_queue_number.unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -150,13 +175,17 @@ pub async fn patients_index(
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, AppError> {
     let clinic_name = load_clinic_name(&state.pool).await?;
+    let today = today_wib();
     let q = query.q.unwrap_or_default();
-    let rows = repo::search_patients(&state.pool, &q, 50).await?;
+    let rows = repo::search_patients_with_visit_meta(&state.pool, &q, &today, 50).await?;
+    let next_rm_preview = repo::get_next_rm_preview(&state.pool).await?;
     Ok(HtmlTemplate(PatientsIndexTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "patients"),
         flash_message: None,
         query: q,
-        patients: to_patient_items(rows),
+        next_rm_preview,
+        csrf_token: user.csrf_token.clone(),
+        patients: to_patient_items(rows, &today),
         can_register: user.role.can_register_patient(),
     })
     .into_response())
@@ -167,10 +196,12 @@ pub async fn patients_search(
     user: AuthUser,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, AppError> {
+    let today = today_wib();
     let q = query.q.unwrap_or_default();
-    let rows = repo::search_patients(&state.pool, &q, 50).await?;
+    let rows = repo::search_patients_with_visit_meta(&state.pool, &q, &today, 50).await?;
     Ok(HtmlTemplate(PatientsRowsTemplate {
-        patients: to_patient_items(rows),
+        csrf_token: user.csrf_token.clone(),
+        patients: to_patient_items(rows, &today),
         can_register: user.role.can_register_patient(),
     })
     .into_response())
@@ -180,7 +211,15 @@ pub async fn patient_new_page(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     let clinic_name = load_clinic_name(&state.pool).await?;
     Ok(HtmlTemplate(PatientNewTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "patients"),
@@ -204,7 +243,15 @@ pub async fn patient_create(
     headers: HeaderMap,
     Form(form): Form<PatientForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let full_name = form.full_name.trim().to_string();
@@ -255,22 +302,55 @@ pub async fn patient_create(
     } else {
         Some(nik_clean.as_str())
     };
+    let should_register_visit = form.register_visit.as_deref() == Some("1");
+    let chief_complaint = form.chief_complaint.unwrap_or_default().trim().to_string();
+    let patient_input = repo::PatientInput {
+        nik: nik_opt,
+        full_name: &full_name,
+        birth_date: &birth_date,
+        gender,
+        phone: &phone,
+        address: &address,
+        allergies: &allergies,
+        blood_type: &blood_type,
+    };
 
-    let created = repo::create_patient(
-        &state.pool,
-        repo::PatientInput {
-            nik: nik_opt,
-            full_name: &full_name,
-            birth_date: &birth_date,
-            gender,
-            phone: &phone,
-            address: &address,
-            allergies: &allergies,
-            blood_type: &blood_type,
-        },
-        user.user_id,
-    )
-    .await;
+    if should_register_visit {
+        match repo::create_patient_and_visit(
+            &state.pool,
+            patient_input,
+            &today_wib(),
+            &chief_complaint,
+            user.user_id,
+        )
+        .await
+        {
+            Ok(_) => return Ok(Redirect::to("/?msg=registered").into_response()),
+            Err(AppError::Conflict(msg)) => {
+                let clinic_name = load_clinic_name(&state.pool).await?;
+                return Ok((
+                    StatusCode::CONFLICT,
+                    HtmlTemplate(PatientNewTemplate {
+                        shell: ShellContext::from_user(clinic_name, &user, "patients"),
+                        flash_message: None,
+                        form_error: Some(msg),
+                        full_name,
+                        birth_date,
+                        gender: gender.to_string(),
+                        phone,
+                        address,
+                        nik: nik_clean,
+                        blood_type,
+                        allergies,
+                    }),
+                )
+                    .into_response());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    let created = repo::create_patient(&state.pool, patient_input, user.user_id).await;
 
     match created {
         Ok((patient_id, _)) => {
@@ -400,7 +480,15 @@ pub async fn patient_edit(
     Path(id): Path<i64>,
     Form(form): Form<PatientForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let full_name = form.full_name.trim().to_string();
@@ -499,7 +587,15 @@ pub async fn visit_register(
     headers: HeaderMap,
     Form(form): Form<RegisterVisitForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let complaint = form.chief_complaint.unwrap_or_default().trim().to_string();
@@ -522,7 +618,15 @@ pub async fn visit_cancel(
     Path(id): Path<i64>,
     Form(form): Form<CancelVisitForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let reason = form.reason.trim();

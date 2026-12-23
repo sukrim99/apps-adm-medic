@@ -7,7 +7,10 @@ use axum::Router;
 use serde::Deserialize;
 use sqlx::{FromRow, SqlitePool};
 
-use crate::domain::{now_wib, today_wib, PrescriptionStatus, Role, UserId, VisitId, VisitStatus};
+use crate::domain::{
+    format_date_short_id, format_time_wib, now_wib, today_wib, PrescriptionStatus, Role, UserId,
+    VisitId, VisitStatus,
+};
 use crate::error::AppError;
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::csrf::verify_csrf;
@@ -22,24 +25,40 @@ pub struct DispenseForm {
     csrf: Option<String>,
 }
 
-struct PendingPrescriptionView {
-    visit_id: i64,
-    queue_number: String,
-    rm_number: String,
-    patient_name: String,
-    has_allergies: bool,
-    item_count: i64,
-    created_at: String,
+pub struct PendingPrescriptionView {
+    pub visit_id: i64,
+    pub queue_number: String,
+    pub rm_number: String,
+    pub patient_name: String,
+    pub has_allergies: bool,
+    pub item_count: i64,
+    pub created_time: String,
+    pub is_selected: bool,
 }
 
-struct DispenseItemView {
-    medicine_name: String,
-    unit: String,
-    qty: i64,
-    dosage_instruction: String,
-    available_stock: i64,
-    is_short: bool,
-    batch_plan: String,
+pub struct DispenseItemView {
+    pub medicine_name: String,
+    pub unit: String,
+    pub qty: i64,
+    pub dosage_instruction: String,
+    pub available_stock: i64,
+    pub is_short: bool,
+    pub batch_plan: String,
+}
+
+pub struct SelectedDispenseDetail {
+    pub visit_id: i64,
+    pub queue_number: String,
+    pub rm_number: String,
+    pub patient_name: String,
+    pub doctor_name: String,
+    pub diagnosis: String,
+    pub has_allergies: bool,
+    pub allergies: String,
+    pub prescription_status: String,
+    pub can_dispense: bool,
+    pub has_shortage: bool,
+    pub items: Vec<DispenseItemView>,
 }
 
 #[derive(Template)]
@@ -48,6 +67,7 @@ struct DispenseListTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     items: Vec<PendingPrescriptionView>,
+    selected: Option<SelectedDispenseDetail>,
 }
 
 #[derive(Template)]
@@ -56,16 +76,19 @@ struct DispenseDetailTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     form_error: Option<String>,
+    items: Vec<PendingPrescriptionView>,
     visit_id: i64,
     queue_number: String,
     rm_number: String,
     patient_name: String,
+    doctor_name: String,
+    diagnosis: String,
     has_allergies: bool,
     allergies: String,
     prescription_status: String,
     can_dispense: bool,
     has_shortage: bool,
-    items: Vec<DispenseItemView>,
+    rx_items: Vec<DispenseItemView>,
 }
 
 #[derive(Debug, FromRow)]
@@ -87,6 +110,8 @@ struct VisitPrescriptionHeaderRow {
     rm_number: String,
     patient_name: String,
     allergies: String,
+    doctor_name: Option<String>,
+    diagnosis: Option<String>,
     prescription_id: i64,
     prescription_status: String,
 }
@@ -104,6 +129,7 @@ struct PrescriptionItemRow {
 struct ActiveBatchRow {
     id: i64,
     batch_number: String,
+    expiry_date: String,
     qty_remaining: i64,
 }
 
@@ -380,7 +406,7 @@ async fn execute_fefo_dispense(
             ));
         }
         let batches = sqlx::query_as::<_, ActiveBatchRow>(
-            "SELECT id, batch_number, qty_remaining
+            "SELECT id, batch_number, expiry_date, qty_remaining
              FROM medicine_batches
              WHERE medicine_id = ?1 AND qty_remaining > 0 AND expiry_date >= ?2
              ORDER BY expiry_date ASC, id ASC;",
@@ -492,32 +518,33 @@ async fn execute_fefo_dispense(
     Ok(())
 }
 
-async fn render_dispense_detail(
-    state: &AppState,
-    user: &AuthUser,
+async fn load_dispense_detail(
+    pool: &SqlitePool,
     visit_id: VisitId,
-    status: StatusCode,
-    flash_message: Option<FlashMessage>,
-    form_error: Option<String>,
-) -> Result<Response, AppError> {
-    let header = sqlx::query_as::<_, VisitPrescriptionHeaderRow>(
+) -> Result<Option<SelectedDispenseDetail>, AppError> {
+    let Some(header) = sqlx::query_as::<_, VisitPrescriptionHeaderRow>(
         "SELECT v.id AS visit_id,
                 v.status AS visit_status,
                 v.queue_number,
                 pt.rm_number,
                 pt.full_name AS patient_name,
                 pt.allergies,
+                u_doc.full_name AS doctor_name,
+                (SELECT mr.assessment FROM medical_records mr WHERE mr.visit_id = v.id ORDER BY mr.revision_no DESC LIMIT 1) AS diagnosis,
                 p.id AS prescription_id,
                 p.status AS prescription_status
          FROM visits v
          INNER JOIN patients pt ON pt.id = v.patient_id
          INNER JOIN prescriptions p ON p.visit_id = v.id
+         LEFT JOIN users u_doc ON u_doc.id = p.created_by
          WHERE v.id = ?1;",
     )
     .bind(visit_id.0)
-    .fetch_optional(&state.pool)
+    .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Resep untuk kunjungan ini tidak ditemukan.".to_string()))?;
+    else {
+        return Ok(None);
+    };
 
     let visit_status = VisitStatus::parse(&header.visit_status)
         .ok_or_else(|| AppError::Internal("Status kunjungan tidak valid.".to_string()))?;
@@ -547,7 +574,7 @@ async fn render_dispense_detail(
          ORDER BY pi.id ASC;",
     )
     .bind(header.prescription_id)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await?;
 
     let today = today_wib();
@@ -556,14 +583,14 @@ async fn render_dispense_detail(
 
     for item in raw_items {
         let batches = sqlx::query_as::<_, ActiveBatchRow>(
-            "SELECT id, batch_number, qty_remaining
+            "SELECT id, batch_number, expiry_date, qty_remaining
              FROM medicine_batches
              WHERE medicine_id = ?1 AND qty_remaining > 0 AND expiry_date >= ?2
              ORDER BY expiry_date ASC, id ASC;",
         )
         .bind(item.medicine_id)
         .bind(&today)
-        .fetch_all(&state.pool)
+        .fetch_all(pool)
         .await?;
 
         let available_stock: i64 = batches
@@ -577,12 +604,18 @@ async fn render_dispense_detail(
                     let labels: Vec<String> = plan
                         .into_iter()
                         .map(|(bid, deduct)| {
-                            let batch_no = batches
-                                .iter()
-                                .find(|b| b.id == bid)
-                                .map(|b| b.batch_number.as_str())
-                                .unwrap_or("-");
-                            format!("{batch_no} (-{deduct})")
+                            let found = batches.iter().find(|b| b.id == bid);
+                            let batch_no = found.map(|b| b.batch_number.as_str()).unwrap_or("-");
+                            let exp_label = found
+                                .map(|b| {
+                                    format!(" (Exp: {})", format_date_short_id(&b.expiry_date))
+                                })
+                                .unwrap_or_default();
+                            if batches.len() > 1 {
+                                format!("{batch_no} (-{deduct})")
+                            } else {
+                                format!("{batch_no} (-{deduct}){exp_label}")
+                            }
                         })
                         .collect();
                     (false, labels.join(", "))
@@ -614,36 +647,27 @@ async fn render_dispense_detail(
 
     let can_dispense = is_actionable && !items.is_empty() && !has_shortage;
     let has_allergies = !header.allergies.trim().is_empty();
-    let clinic_name = load_clinic_name(&state.pool).await?;
 
-    Ok((
-        status,
-        HtmlTemplate(DispenseDetailTemplate {
-            shell: ShellContext::from_user(clinic_name, user, "pharmacy"),
-            flash_message,
-            form_error,
-            visit_id: header.visit_id,
-            queue_number: header.queue_number,
-            rm_number: header.rm_number,
-            patient_name: header.patient_name,
-            has_allergies,
-            allergies: header.allergies,
-            prescription_status: rx_status.display_id().to_string(),
-            can_dispense,
-            has_shortage,
-            items,
-        }),
-    )
-        .into_response())
+    Ok(Some(SelectedDispenseDetail {
+        visit_id: header.visit_id,
+        queue_number: header.queue_number,
+        rm_number: header.rm_number,
+        patient_name: header.patient_name,
+        doctor_name: header.doctor_name.unwrap_or_else(|| "Dokter".to_string()),
+        diagnosis: header.diagnosis.unwrap_or_else(|| "-".to_string()),
+        has_allergies,
+        allergies: header.allergies,
+        prescription_status: rx_status.display_id().to_string(),
+        can_dispense,
+        has_shortage,
+        items,
+    }))
 }
 
-pub async fn dispense_list(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Response, AppError> {
-    require_role(&user, &DISPENSE_ROLES)?;
-
-    let clinic_name = load_clinic_name(&state.pool).await?;
+pub async fn load_pending_dispense_workspace(
+    pool: &SqlitePool,
+    selected_visit_id: Option<i64>,
+) -> Result<(Vec<PendingPrescriptionView>, Option<SelectedDispenseDetail>), AppError> {
     let rows = sqlx::query_as::<_, PendingPrescriptionRow>(
         "SELECT v.id AS visit_id,
                 v.queue_number,
@@ -660,26 +684,85 @@ pub async fn dispense_list(
          GROUP BY p.id
          ORDER BY p.created_at ASC, v.id ASC;",
     )
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await?;
 
-    let items = rows
+    let effective_selected = selected_visit_id.or_else(|| rows.first().map(|r| r.visit_id));
+    let items: Vec<PendingPrescriptionView> = rows
         .into_iter()
         .map(|r| PendingPrescriptionView {
+            is_selected: effective_selected == Some(r.visit_id),
             visit_id: r.visit_id,
             queue_number: r.queue_number,
             rm_number: r.rm_number,
             patient_name: r.patient_name,
             has_allergies: !r.allergies.trim().is_empty(),
             item_count: r.item_count,
-            created_at: r.created_at,
+            created_time: format_time_wib(&r.created_at),
         })
         .collect();
+
+    let selected = match effective_selected {
+        Some(vid) => load_dispense_detail(pool, VisitId(vid)).await?,
+        None => None,
+    };
+
+    Ok((items, selected))
+}
+
+async fn render_dispense_detail(
+    state: &AppState,
+    user: &AuthUser,
+    visit_id: VisitId,
+    status: StatusCode,
+    flash_message: Option<FlashMessage>,
+    form_error: Option<String>,
+) -> Result<Response, AppError> {
+    let (items, maybe_selected) =
+        load_pending_dispense_workspace(&state.pool, Some(visit_id.0)).await?;
+    let selected = maybe_selected.ok_or_else(|| {
+        AppError::NotFound("Resep untuk kunjungan ini tidak ditemukan.".to_string())
+    })?;
+    let clinic_name = load_clinic_name(&state.pool).await?;
+
+    Ok((
+        status,
+        HtmlTemplate(DispenseDetailTemplate {
+            shell: ShellContext::from_user(clinic_name, user, "pharmacy"),
+            flash_message,
+            form_error,
+            items,
+            visit_id: selected.visit_id,
+            queue_number: selected.queue_number,
+            rm_number: selected.rm_number,
+            patient_name: selected.patient_name,
+            doctor_name: selected.doctor_name,
+            diagnosis: selected.diagnosis,
+            has_allergies: selected.has_allergies,
+            allergies: selected.allergies,
+            prescription_status: selected.prescription_status,
+            can_dispense: selected.can_dispense,
+            has_shortage: selected.has_shortage,
+            rx_items: selected.items,
+        }),
+    )
+        .into_response())
+}
+
+pub async fn dispense_list(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Response, AppError> {
+    require_role(&user, &DISPENSE_ROLES)?;
+
+    let clinic_name = load_clinic_name(&state.pool).await?;
+    let (items, selected) = load_pending_dispense_workspace(&state.pool, None).await?;
 
     Ok(HtmlTemplate(DispenseListTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "pharmacy"),
         flash_message: None,
         items,
+        selected,
     })
     .into_response())
 }

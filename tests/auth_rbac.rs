@@ -192,41 +192,55 @@ async fn setup_login_csrf_rbac_deactivate_and_logout_flow() {
             .unwrap();
     assert_eq!(created_count, 3);
 
-    // 7. RBAC enforcement across all non-Admin roles
+    // 7. RBAC enforcement: Admin & Doctor full access; Receptionist & Assistant forbidden
     let (resep_cookie, resep_csrf) = login_as(&app, "resepsionis", "Password123").await;
-    let (asst_cookie, _) = login_as(&app, "asisten", "Password123").await;
+    let (asst_cookie, asst_csrf) = login_as(&app, "asisten", "Password123").await;
     let (doc_cookie, doc_csrf) = login_as(&app, "dokter", "Password123").await;
 
-    for cookie in [&resep_cookie, &asst_cookie, &doc_cookie] {
+    for cookie in [&resep_cookie, &asst_cookie] {
         assert_eq!(
             send_get(&app, "/admin/users", Some(cookie)).await.status(),
             StatusCode::FORBIDDEN
         );
+        assert_eq!(
+            send_get(&app, "/admin/settings", Some(cookie))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
     }
-    assert_eq!(
-        send_form(
-            &app,
-            "/admin/users",
-            Some(&resep_cookie),
-            &format!("_csrf={resep_csrf}&full_name=X&username=xxx&role=ADMIN&password=Password123")
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_get(&app, "/admin/settings", Some(&resep_cookie))
+    for (cookie, csrf) in [(&resep_cookie, &resep_csrf), (&asst_cookie, &asst_csrf)] {
+        assert_eq!(
+            send_form(
+                &app,
+                "/admin/users",
+                Some(cookie),
+                &format!("_csrf={csrf}&full_name=X&username=xxx&role=ADMIN&password=Password123")
+            )
             .await
             .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_get(&app, "/admin/settings", Some(&asst_cookie))
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_form(
+                &app,
+                "/admin/settings",
+                Some(cookie),
+                &format!("_csrf={csrf}&clinic_name=Diubah&doctor_name=dr.+Budi")
+            )
             .await
             .status(),
-        StatusCode::FORBIDDEN
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // Doctor has full access to staff management and clinic settings
+    assert_eq!(
+        send_get(&app, "/admin/users", Some(&doc_cookie))
+            .await
+            .status(),
+        StatusCode::OK
     );
-    // Doctor can view settings but cannot edit
     assert_eq!(
         send_get(&app, "/admin/settings", Some(&doc_cookie))
             .await
@@ -238,11 +252,11 @@ async fn setup_login_csrf_rbac_deactivate_and_logout_flow() {
             &app,
             "/admin/settings",
             Some(&doc_cookie),
-            &format!("_csrf={doc_csrf}&clinic_name=Diubah&doctor_name=dr.+Budi")
+            &format!("_csrf={doc_csrf}&clinic_name=Klinik+Sehat&doctor_name=dr.+Budi")
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
 
     // 8. Admin cannot deactivate own account; deactivating another user revokes active session
@@ -300,4 +314,57 @@ async fn setup_login_csrf_rbac_deactivate_and_logout_flow() {
     let after_logout = send_get(&app, "/", Some(&admin_cookie)).await;
     assert_eq!(after_logout.status(), StatusCode::SEE_OTHER);
     assert_eq!(after_logout.headers().get(LOCATION).unwrap(), "/login");
+}
+
+#[tokio::test]
+async fn login_respects_remember_shift_cookie_behavior() {
+    let (app, _pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Cookie&doctor_name=dr.+Cookie&doctor_sip=SIP-C1&address=Jl.+Cookie&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Cookie&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    let setup_resp = send_form(&app, "/setup", None, setup_body).await;
+    assert_eq!(setup_resp.status(), StatusCode::SEE_OTHER);
+
+    // Unchecked remember_shift -> browser session cookie (no Max-Age)
+    let session_resp = send_form(
+        &app,
+        "/login",
+        None,
+        "username=admin&password=Rahasia123&remember_present=1",
+    )
+    .await;
+    assert_eq!(session_resp.status(), StatusCode::SEE_OTHER);
+    let session_cookie = session_resp
+        .headers()
+        .get(SET_COOKIE)
+        .expect("set-cookie header")
+        .to_str()
+        .expect("utf8");
+    assert!(session_cookie.contains("HttpOnly"));
+    assert!(session_cookie.contains("SameSite=Lax"));
+    assert!(
+        !session_cookie.contains("Max-Age="),
+        "browser session cookie must not contain Max-Age: {session_cookie}"
+    );
+
+    // Checked remember_shift -> persistent cookie with Max-Age
+    let shift_resp = send_form(
+        &app,
+        "/login",
+        None,
+        "username=admin&password=Rahasia123&remember_present=1&remember_shift=1",
+    )
+    .await;
+    assert_eq!(shift_resp.status(), StatusCode::SEE_OTHER);
+    let shift_cookie = shift_resp
+        .headers()
+        .get(SET_COOKIE)
+        .expect("set-cookie header")
+        .to_str()
+        .expect("utf8");
+    assert!(shift_cookie.contains("HttpOnly"));
+    assert!(shift_cookie.contains("SameSite=Lax"));
+    assert!(
+        shift_cookie.contains("Max-Age="),
+        "remember_shift cookie must contain Max-Age: {shift_cookie}"
+    );
 }

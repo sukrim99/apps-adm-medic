@@ -4,7 +4,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use crate::domain::{today_wib, Role, VisitId, VisitStatus};
+use crate::domain::{
+    format_date_short_id, format_gender_age_long, patient_initials, today_wib, Role, VisitId,
+    VisitStatus,
+};
 use crate::error::AppError;
 use crate::modules::vitals_triage::repo::{self, parse_opt_f64, parse_opt_i64, VitalsInput};
 use crate::web::auth::{require_role, AuthUser};
@@ -57,11 +60,13 @@ struct VitalsFormTemplate {
     form_error: Option<String>,
     visit_id: i64,
     queue_number: String,
-    visit_date: String,
     rm_number: String,
     patient_name: String,
-    birth_date: String,
-    gender_label: &'static str,
+    patient_initials: String,
+    gender_age_long: String,
+    phone: String,
+    last_visit_display: String,
+    visit_status_label: &'static str,
     has_allergies: bool,
     current_allergies: String,
     systolic_mmhg: String,
@@ -130,11 +135,15 @@ pub async fn vitals_form_page(
     let clinic_name = load_clinic_name(&state.pool).await?;
 
     let has_allergies = !detail.allergies.trim().is_empty();
-    let gender_label = if detail.gender == "P" {
-        "Perempuan"
-    } else {
-        "Laki-laki"
-    };
+    let visit_status_label = VisitStatus::parse(&detail.status)
+        .unwrap_or(VisitStatus::Registered)
+        .display_id();
+    let today = today_wib();
+    let last_visit_display = detail
+        .last_visit_date
+        .as_deref()
+        .map(format_date_short_id)
+        .unwrap_or_else(|| "Kunjungan pertama".to_string());
 
     Ok(HtmlTemplate(VitalsFormTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "vitals"),
@@ -142,11 +151,13 @@ pub async fn vitals_form_page(
         form_error: None,
         visit_id: detail.visit_id,
         queue_number: detail.queue_number,
-        visit_date: detail.visit_date,
         rm_number: detail.rm_number,
+        patient_initials: patient_initials(&detail.patient_name),
+        gender_age_long: format_gender_age_long(&detail.gender, &detail.birth_date, &today),
+        phone: detail.phone,
+        last_visit_display,
+        visit_status_label,
         patient_name: detail.patient_name,
-        birth_date: detail.birth_date,
-        gender_label,
         has_allergies,
         current_allergies: detail.allergies.clone(),
         systolic_mmhg: opt_to_string(detail.systolic_mmhg),
@@ -176,12 +187,16 @@ async fn render_form_error(
         .await?
         .ok_or_else(|| AppError::NotFound("Data kunjungan tidak ditemukan.".to_string()))?;
     let clinic_name = load_clinic_name(&state.pool).await?;
-    let gender_label = if detail.gender == "P" {
-        "Perempuan"
-    } else {
-        "Laki-laki"
-    };
     let allergies = form.allergies.clone().unwrap_or_default();
+    let visit_status_label = VisitStatus::parse(&detail.status)
+        .unwrap_or(VisitStatus::Registered)
+        .display_id();
+    let today = today_wib();
+    let last_visit_display = detail
+        .last_visit_date
+        .as_deref()
+        .map(format_date_short_id)
+        .unwrap_or_else(|| "Kunjungan pertama".to_string());
 
     Ok((
         status,
@@ -191,11 +206,13 @@ async fn render_form_error(
             form_error: Some(msg),
             visit_id: detail.visit_id,
             queue_number: detail.queue_number,
-            visit_date: detail.visit_date,
             rm_number: detail.rm_number,
+            patient_initials: patient_initials(&detail.patient_name),
+            gender_age_long: format_gender_age_long(&detail.gender, &detail.birth_date, &today),
+            phone: detail.phone,
+            last_visit_display,
+            visit_status_label,
             patient_name: detail.patient_name,
-            birth_date: detail.birth_date,
-            gender_label,
             has_allergies: !detail.allergies.trim().is_empty(),
             current_allergies: detail.allergies,
             systolic_mmhg: form.systolic_mmhg.clone().unwrap_or_default(),

@@ -42,10 +42,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse()?;
     let listener = TcpListener::bind(addr).await?;
 
+    let lan_ip = detect_lan_ip();
+    let display_ip = lan_ip.as_deref().unwrap_or(&cfg.host);
+    let display_host = if display_ip == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        display_ip
+    };
+    apps_adm_medic::web::set_lan_address(format!("{display_host}:{}", cfg.port));
+
     println!("============================================================");
     println!("  apps-adm-medic siap dijalankan (mode lokal LAN)");
     println!("  Akses dari komputer ini : http://127.0.0.1:{}", cfg.port);
-    if let Some(ip) = detect_lan_ip() {
+    if let Some(ip) = lan_ip {
         println!("  Akses dari WiFi/LAN lain: http://{ip}:{}", cfg.port);
     }
     println!(

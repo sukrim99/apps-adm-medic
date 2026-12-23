@@ -595,7 +595,7 @@ async fn letter_form(
     user: AuthUser,
     Path(visit_id): Path<i64>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
 
     let today = today_wib();
     let defaults = FormState {
@@ -628,7 +628,7 @@ async fn letter_create(
     Path(visit_id): Path<i64>,
     Form(form): Form<LetterFormInput>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Doctor])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let form_state = FormState {

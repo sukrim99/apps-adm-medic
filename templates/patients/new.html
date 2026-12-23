@@ -9,29 +9,29 @@
   <a class="btn btn-secondary" href="/patients">Kembali ke Daftar Pasien</a>
 </div>
 
-<section class="card">
+<section class="card card-accent">
   {% match form_error %}
   {% when Some with (msg) %}
-  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
   {% when None %}
   {% endmatch %}
 
-  <form method="post" action="/patients">
+  <form method="post" action="/patients" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <div class="form-grid">
-      <div class="form-group span-2">
-        <label for="full_name">Nama Lengkap Pasien</label>
+    <div class="form-grid-3">
+      <div class="form-group">
+        <label for="full_name">Nama Lengkap Pasien *</label>
         <input id="full_name" name="full_name" type="text" required value="{{ full_name }}" placeholder="Sesuai KTP/KK">
       </div>
       <div class="form-group">
-        <label for="birth_date">Tanggal Lahir</label>
+        <label for="birth_date">Tanggal Lahir *</label>
         <input id="birth_date" name="birth_date" type="date" required value="{{ birth_date }}">
       </div>
       <div class="form-group">
-        <label for="gender">Jenis Kelamin</label>
+        <label for="gender">Jenis Kelamin *</label>
         <select id="gender" name="gender" required>
-          <option value="L"{% if gender == "L" %} selected{% endif %}>Laki-laki</option>
-          <option value="P"{% if gender == "P" %} selected{% endif %}>Perempuan</option>
+          <option value="L"{% if gender == "L" %} selected{% endif %}>Laki-laki (L)</option>
+          <option value="P"{% if gender == "P" %} selected{% endif %}>Perempuan (P)</option>
         </select>
       </div>
       <div class="form-group">
@@ -40,11 +40,7 @@
       </div>
       <div class="form-group">
         <label for="nik">NIK (Opsional)</label>
-        <input id="nik" name="nik" type="text" value="{{ nik }}" placeholder="16 digit NIK">
-      </div>
-      <div class="form-group span-2">
-        <label for="address">Alamat</label>
-        <input id="address" name="address" type="text" value="{{ address }}" placeholder="Alamat tempat tinggal">
+        <input id="nik" name="nik" type="text" class="mono" value="{{ nik }}" placeholder="16 digit NIK">
       </div>
       <div class="form-group">
         <label for="blood_type">Golongan Darah (Opsional)</label>
@@ -56,16 +52,24 @@
           <option value="O"{% if blood_type == "O" %} selected{% endif %}>O</option>
         </select>
       </div>
-      <div class="form-group allergy-field">
-        <label for="allergies">Alergi Obat / Makanan (jika ada)</label>
+      <div class="form-group span-3">
+        <label for="address">Alamat Lengkap</label>
+        <input id="address" name="address" type="text" value="{{ address }}" placeholder="Alamat tempat tinggal">
+      </div>
+      <div class="form-group span-3 allergy-field">
+        <label for="allergies">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+          <span>Alergi Obat / Makanan (jika ada)</span>
+        </label>
         <input id="allergies" name="allergies" type="text" value="{{ allergies }}" placeholder="Contoh: Amoxicillin, Ibuprofen">
         <span class="form-hint">Akan ditampilkan sebagai peringatan merah di layar Dokter.</span>
       </div>
     </div>
 
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Simpan Data Pasien</button>
+    <div class="form-actions form-actions-end">
       <a class="btn btn-secondary" href="/patients">Batal</a>
+      <button type="submit" name="register_visit" value="0" class="btn btn-secondary">Simpan Data Pasien</button>
+      <button type="submit" name="register_visit" value="1" class="btn btn-primary">Simpan &amp; Langsung Daftarkan Antrean</button>
     </div>
   </form>
 </section>

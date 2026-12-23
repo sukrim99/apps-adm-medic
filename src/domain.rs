@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration, Utc};
+use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,8 +59,8 @@ impl Role {
 
     pub fn can_manage_users(self) -> bool {
         match self {
-            Role::Admin => true,
-            Role::Receptionist | Role::Assistant | Role::Doctor => false,
+            Role::Admin | Role::Doctor => true,
+            Role::Receptionist | Role::Assistant => false,
         }
     }
 
@@ -73,15 +73,14 @@ impl Role {
 
     pub fn can_edit_settings(self) -> bool {
         match self {
-            Role::Admin => true,
-            Role::Receptionist | Role::Assistant | Role::Doctor => false,
+            Role::Admin | Role::Doctor => true,
+            Role::Receptionist | Role::Assistant => false,
         }
     }
 
     pub fn can_register_patient(self) -> bool {
         match self {
-            Role::Admin | Role::Receptionist | Role::Assistant => true,
-            Role::Doctor => false,
+            Role::Admin | Role::Doctor | Role::Assistant | Role::Receptionist => true,
         }
     }
 
@@ -93,43 +92,42 @@ impl Role {
 
     pub fn can_input_vitals(self) -> bool {
         match self {
-            Role::Admin | Role::Assistant | Role::Doctor => true,
+            Role::Admin | Role::Doctor | Role::Assistant => true,
             Role::Receptionist => false,
         }
     }
 
     pub fn can_write_emr(self) -> bool {
         match self {
-            Role::Doctor => true,
-            Role::Admin | Role::Receptionist | Role::Assistant => false,
+            Role::Admin | Role::Doctor => true,
+            Role::Receptionist | Role::Assistant => false,
         }
     }
 
     pub fn can_manage_pharmacy(self) -> bool {
         match self {
-            Role::Admin | Role::Assistant => true,
-            Role::Receptionist | Role::Doctor => false,
+            Role::Admin | Role::Doctor | Role::Assistant => true,
+            Role::Receptionist => false,
         }
     }
 
     pub fn can_view_pharmacy(self) -> bool {
         match self {
-            Role::Admin | Role::Assistant | Role::Doctor => true,
+            Role::Admin | Role::Doctor | Role::Assistant => true,
             Role::Receptionist => false,
         }
     }
 
     pub fn can_dispense_medicine(self) -> bool {
         match self {
-            Role::Admin | Role::Assistant | Role::Doctor => true,
+            Role::Admin | Role::Doctor | Role::Assistant => true,
             Role::Receptionist => false,
         }
     }
 
     pub fn can_use_billing(self) -> bool {
         match self {
-            Role::Admin | Role::Receptionist | Role::Assistant => true,
-            Role::Doctor => false,
+            Role::Admin | Role::Doctor | Role::Assistant | Role::Receptionist => true,
         }
     }
 
@@ -147,8 +145,8 @@ impl Role {
 
     pub fn can_issue_letters(self) -> bool {
         match self {
-            Role::Doctor => true,
-            Role::Admin | Role::Receptionist | Role::Assistant => false,
+            Role::Admin | Role::Doctor => true,
+            Role::Receptionist | Role::Assistant => false,
         }
     }
 
@@ -175,8 +173,8 @@ impl Role {
 
     pub fn can_manage_backup(self) -> bool {
         match self {
-            Role::Admin => true,
-            Role::Receptionist | Role::Assistant | Role::Doctor => false,
+            Role::Admin | Role::Doctor => true,
+            Role::Receptionist | Role::Assistant => false,
         }
     }
 }
@@ -229,9 +227,9 @@ impl VisitStatus {
     pub fn badge_class(self) -> &'static str {
         match self {
             VisitStatus::Registered => "badge-info",
-            VisitStatus::VitalsDone => "badge-warning",
-            VisitStatus::Examined => "badge-brand",
-            VisitStatus::Dispensed => "badge-info",
+            VisitStatus::VitalsDone => "badge-brand",
+            VisitStatus::Examined => "badge-warning",
+            VisitStatus::Dispensed => "badge-warning",
             VisitStatus::Paid => "badge-success",
             VisitStatus::Cancelled => "badge-danger",
         }
@@ -479,24 +477,124 @@ pub fn format_rupiah(amount: i64) -> String {
     }
 }
 
+fn short_month_id(month: u32) -> &'static str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "Mei",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Agu",
+        9 => "Sep",
+        10 => "Okt",
+        11 => "Nov",
+        12 => "Des",
+        _ => "",
+    }
+}
+
 pub fn today_display_id() -> String {
     let dt = Utc::now() + Duration::hours(7);
-    let month = match dt.month() {
-        1 => "Januari",
-        2 => "Februari",
-        3 => "Maret",
-        4 => "April",
-        5 => "Mei",
-        6 => "Juni",
-        7 => "Juli",
-        8 => "Agustus",
-        9 => "September",
-        10 => "Oktober",
-        11 => "November",
-        12 => "Desember",
-        _ => "",
+    let weekday = match dt.weekday() {
+        Weekday::Mon => "Senin",
+        Weekday::Tue => "Selasa",
+        Weekday::Wed => "Rabu",
+        Weekday::Thu => "Kamis",
+        Weekday::Fri => "Jumat",
+        Weekday::Sat => "Sabtu",
+        Weekday::Sun => "Minggu",
     };
-    format!("{} {} {}", dt.day(), month, dt.year())
+    format!(
+        "{weekday}, {} {} {}",
+        dt.day(),
+        short_month_id(dt.month()),
+        dt.year()
+    )
+}
+
+pub fn format_date_short_id(iso_date: &str) -> String {
+    let date_part = iso_date.trim().get(..10).unwrap_or(iso_date.trim());
+    match NaiveDate::parse_from_str(date_part, "%Y-%m-%d") {
+        Ok(d) => format!("{:02} {} {}", d.day(), short_month_id(d.month()), d.year()),
+        Err(_) => iso_date.to_string(),
+    }
+}
+
+pub fn format_time_wib(iso_ts: &str) -> String {
+    let trimmed = iso_ts.trim();
+    match trimmed.get(11..16) {
+        Some(hhmm)
+            if hhmm.len() == 5
+                && hhmm.as_bytes()[2] == b':'
+                && hhmm.as_bytes()[0].is_ascii_digit()
+                && hhmm.as_bytes()[1].is_ascii_digit()
+                && hhmm.as_bytes()[3].is_ascii_digit()
+                && hhmm.as_bytes()[4].is_ascii_digit() =>
+        {
+            format!("{hhmm} WIB")
+        }
+        _ => "-".to_string(),
+    }
+}
+
+pub fn calculate_age_years(birth_date: &str, today: &str) -> Option<i64> {
+    let dob = NaiveDate::parse_from_str(birth_date.trim(), "%Y-%m-%d").ok()?;
+    let now = NaiveDate::parse_from_str(today.trim(), "%Y-%m-%d").ok()?;
+    if dob > now {
+        return None;
+    }
+    let mut years = i64::from(now.year() - dob.year());
+    if (now.month(), now.day()) < (dob.month(), dob.day()) {
+        years -= 1;
+    }
+    Some(years.max(0))
+}
+
+pub fn format_gender_age(gender: &str, birth_date: &str, today: &str) -> String {
+    let g = if gender.trim().eq_ignore_ascii_case("P") {
+        "P"
+    } else {
+        "L"
+    };
+    match calculate_age_years(birth_date, today) {
+        Some(age) => format!("({g}, {age} th)"),
+        None => format!("({g})"),
+    }
+}
+
+pub fn format_gender_age_long(gender: &str, birth_date: &str, today: &str) -> String {
+    let g = if gender.trim().eq_ignore_ascii_case("P") {
+        "Perempuan"
+    } else {
+        "Laki-laki"
+    };
+    match calculate_age_years(birth_date, today) {
+        Some(age) => format!("({g}, {age} tahun)"),
+        None => format!("({g})"),
+    }
+}
+
+pub fn patient_initials(full_name: &str) -> String {
+    let mut out = String::with_capacity(2);
+    for word in full_name.split_whitespace() {
+        if let Some(ch) = word.chars().find(|c| c.is_alphanumeric()) {
+            for upper in ch.to_uppercase() {
+                if out.chars().count() < 2 {
+                    out.push(upper);
+                }
+            }
+        }
+        if out.chars().count() >= 2 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        "PS".to_string()
+    } else {
+        out
+    }
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -535,14 +633,56 @@ mod tests {
 
     #[test]
     fn role_permissions_match_matrix() {
-        assert!(Role::Admin.can_manage_users());
-        assert!(!Role::Doctor.can_manage_users());
-        assert!(Role::Doctor.can_write_emr());
-        assert!(!Role::Admin.can_write_emr());
-        assert!(!Role::Receptionist.can_input_vitals());
+        for role in [Role::Admin, Role::Doctor] {
+            assert!(role.can_manage_users());
+            assert!(role.can_view_settings());
+            assert!(role.can_edit_settings());
+            assert!(role.can_register_patient());
+            assert!(role.can_input_vitals());
+            assert!(role.can_write_emr());
+            assert!(role.can_manage_pharmacy());
+            assert!(role.can_view_pharmacy());
+            assert!(role.can_dispense_medicine());
+            assert!(role.can_use_billing());
+            assert!(role.can_view_billing());
+            assert!(role.can_issue_letters());
+            assert!(role.can_view_visits_report());
+            assert!(role.can_view_revenue_report());
+            assert!(role.can_view_stock_report());
+            assert!(role.can_manage_backup());
+        }
+
+        assert!(!Role::Assistant.can_manage_users());
+        assert!(!Role::Assistant.can_view_settings());
+        assert!(!Role::Assistant.can_edit_settings());
+        assert!(Role::Assistant.can_register_patient());
         assert!(Role::Assistant.can_input_vitals());
+        assert!(!Role::Assistant.can_write_emr());
+        assert!(Role::Assistant.can_manage_pharmacy());
+        assert!(Role::Assistant.can_view_pharmacy());
+        assert!(Role::Assistant.can_dispense_medicine());
+        assert!(Role::Assistant.can_use_billing());
+        assert!(!Role::Assistant.can_issue_letters());
+        assert!(!Role::Assistant.can_view_visits_report());
+        assert!(!Role::Assistant.can_view_revenue_report());
+        assert!(Role::Assistant.can_view_stock_report());
+        assert!(!Role::Assistant.can_manage_backup());
+
+        assert!(!Role::Receptionist.can_manage_users());
+        assert!(!Role::Receptionist.can_view_settings());
+        assert!(!Role::Receptionist.can_edit_settings());
+        assert!(Role::Receptionist.can_register_patient());
+        assert!(!Role::Receptionist.can_input_vitals());
+        assert!(!Role::Receptionist.can_write_emr());
+        assert!(!Role::Receptionist.can_manage_pharmacy());
+        assert!(!Role::Receptionist.can_view_pharmacy());
+        assert!(!Role::Receptionist.can_dispense_medicine());
         assert!(Role::Receptionist.can_use_billing());
-        assert!(!Role::Doctor.can_use_billing());
+        assert!(!Role::Receptionist.can_issue_letters());
+        assert!(Role::Receptionist.can_view_visits_report());
+        assert!(Role::Receptionist.can_view_revenue_report());
+        assert!(!Role::Receptionist.can_view_stock_report());
+        assert!(!Role::Receptionist.can_manage_backup());
     }
 
     #[test]
@@ -600,12 +740,48 @@ mod tests {
         assert_eq!(LetterType::parse("INVALID"), None);
 
         assert!(Role::Doctor.can_issue_letters());
-        assert!(!Role::Admin.can_issue_letters());
+        assert!(Role::Admin.can_issue_letters());
+        assert!(!Role::Assistant.can_issue_letters());
+        assert!(!Role::Receptionist.can_issue_letters());
         assert!(Role::Receptionist.can_view_revenue_report());
         assert!(!Role::Receptionist.can_view_stock_report());
         assert!(Role::Assistant.can_view_stock_report());
         assert!(!Role::Assistant.can_view_revenue_report());
         assert!(Role::Admin.can_manage_backup());
-        assert!(!Role::Doctor.can_manage_backup());
+        assert!(Role::Doctor.can_manage_backup());
+        assert!(!Role::Assistant.can_manage_backup());
+        assert!(!Role::Receptionist.can_manage_backup());
+    }
+
+    #[test]
+    fn formats_dates_times_ages_and_initials_for_stitch_ui() {
+        assert_eq!(format_date_short_id("2026-12-22"), "22 Des 2026");
+        assert_eq!(
+            format_date_short_id("2026-08-05T10:15:00+07:00"),
+            "05 Agu 2026"
+        );
+        assert_eq!(format_date_short_id("bukan-tanggal"), "bukan-tanggal");
+
+        assert_eq!(format_time_wib("2026-12-22T08:15:30+07:00"), "08:15 WIB");
+        assert_eq!(format_time_wib("bad"), "-");
+
+        assert_eq!(calculate_age_years("1992-05-14", "2026-12-22"), Some(34));
+        assert_eq!(calculate_age_years("1992-12-23", "2026-12-22"), Some(33));
+        assert_eq!(calculate_age_years("2027-01-01", "2026-12-22"), None);
+
+        assert_eq!(
+            format_gender_age("P", "1992-05-14", "2026-12-22"),
+            "(P, 34 th)"
+        );
+        assert_eq!(
+            format_gender_age_long("L", "1974-01-10", "2026-12-22"),
+            "(Laki-laki, 52 tahun)"
+        );
+        assert_eq!(format_gender_age("L", "invalid", "2026-12-22"), "(L)");
+
+        assert_eq!(patient_initials("Dewi Lestari"), "DL");
+        assert_eq!(patient_initials("Siti"), "S");
+        assert_eq!(patient_initials("dr. Hendra Wijaya"), "DH");
+        assert_eq!(patient_initials("   "), "PS");
     }
 }

@@ -80,6 +80,14 @@ pub struct NewMedicineInput<'a> {
     pub min_stock: i64,
 }
 
+pub struct UpdateMedicineInput<'a> {
+    pub name: &'a str,
+    pub unit: &'a str,
+    pub category: &'a str,
+    pub sell_price: i64,
+    pub min_stock: i64,
+}
+
 pub struct StockInInput<'a> {
     pub batch_number: &'a str,
     pub expiry_date: &'a str,
@@ -189,6 +197,18 @@ pub async fn list_expiring_batches(
     Ok(rows)
 }
 
+pub async fn list_inactive_medicines(pool: &SqlitePool) -> Result<Vec<MedicineRow>, AppError> {
+    let rows = sqlx::query_as::<_, MedicineRow>(
+        "SELECT id, code, name, unit, category, sell_price, min_stock, is_active
+         FROM medicines
+         WHERE is_active = 0
+         ORDER BY name ASC;",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn get_medicine(
     pool: &SqlitePool,
     medicine_id: MedicineId,
@@ -261,6 +281,109 @@ pub async fn create_medicine(
     Ok(MedicineId(med_id))
 }
 
+pub async fn update_medicine(
+    pool: &SqlitePool,
+    medicine_id: MedicineId,
+    input: UpdateMedicineInput<'_>,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    let name = input.name.trim();
+    let unit = input.unit.trim();
+    if name.is_empty() || unit.is_empty() {
+        return Err(AppError::Validation(
+            "Nama obat dan satuan wajib diisi.".to_string(),
+        ));
+    }
+    if input.sell_price < 0 || input.min_stock < 0 {
+        return Err(AppError::Validation(
+            "Harga jual dan batas stok minimum tidak boleh negatif.".to_string(),
+        ));
+    }
+    let category = if input.category.trim().is_empty() {
+        "Umum"
+    } else {
+        input.category.trim()
+    };
+
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let res = sqlx::query(
+        "UPDATE medicines
+         SET name = ?1, unit = ?2, category = ?3, sell_price = ?4, min_stock = ?5, updated_at = ?6
+         WHERE id = ?7;",
+    )
+    .bind(name)
+    .bind(unit)
+    .bind(category)
+    .bind(input.sell_price)
+    .bind(input.min_stock)
+    .bind(&now)
+    .bind(medicine_id.0)
+    .execute(&mut *tx)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("Data obat tidak ditemukan.".to_string()));
+    }
+
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'MEDICINE_UPDATE', 'medicine', ?2, 'Master obat diperbarui', ?3);",
+    )
+    .bind(actor_id.0)
+    .bind(medicine_id.0)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn set_medicine_active(
+    pool: &SqlitePool,
+    medicine_id: MedicineId,
+    active: bool,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let flag = if active { 1i64 } else { 0i64 };
+    let res = sqlx::query("UPDATE medicines SET is_active = ?1, updated_at = ?2 WHERE id = ?3;")
+        .bind(flag)
+        .bind(&now)
+        .bind(medicine_id.0)
+        .execute(&mut *tx)
+        .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("Data obat tidak ditemukan.".to_string()));
+    }
+
+    let (action, summary) = if active {
+        ("MEDICINE_ACTIVATE", "Master obat diaktifkan kembali")
+    } else {
+        ("MEDICINE_DEACTIVATE", "Master obat dinonaktifkan")
+    };
+
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, ?2, 'medicine', ?3, ?4, ?5);",
+    )
+    .bind(actor_id.0)
+    .bind(action)
+    .bind(medicine_id.0)
+    .bind(summary)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn receive_stock_batch(
     pool: &SqlitePool,
     medicine_id: MedicineId,
@@ -282,12 +405,19 @@ pub async fn receive_stock_batch(
     let now = now_wib();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM medicines WHERE id = ?1;")
-        .bind(medicine_id.0)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if exists.is_none() {
+    let is_active: Option<i64> =
+        sqlx::query_scalar("SELECT is_active FROM medicines WHERE id = ?1;")
+            .bind(medicine_id.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(active_flag) = is_active else {
         return Err(AppError::NotFound("Data obat tidak ditemukan.".to_string()));
+    };
+    if active_flag != 1 {
+        return Err(AppError::Conflict(
+            "Obat sedang dinonaktifkan. Aktifkan kembali terlebih dahulu sebelum menambah stok."
+                .to_string(),
+        ));
     }
 
     let res = sqlx::query(

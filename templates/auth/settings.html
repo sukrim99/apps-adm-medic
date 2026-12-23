@@ -3,62 +3,112 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Profil Klinik</h1>
-    <p class="page-subtitle">Informasi yang ditampilkan pada kop surat medis dan struk pembayaran.</p>
+    <h1 class="page-title">Pengaturan &amp; Profil Klinik</h1>
+    <p class="page-subtitle">Informasi yang ditampilkan pada kop surat medis, resep, dan struk pembayaran.</p>
   </div>
 </div>
 
-<section class="card">
-  {% match form_error %}
-  {% when Some with (msg) %}
-  <div class="alert alert-danger" role="alert">{{ msg }}</div>
-  {% when None %}
-  {% endmatch %}
-
-  {% if !can_edit %}
-  <div class="alert alert-info">Mode baca saja. Hanya Admin yang dapat mengubah profil klinik.</div>
+<nav class="admin-subnav" aria-label="Menu Pengaturan Admin">
+  <a class="subnav-link is-active" href="/admin/settings" aria-current="page">Profil Klinik</a>
+  {% if shell.role.can_manage_users() %}
+  <a class="subnav-link" href="/admin/users">Kelola Staf</a>
   {% endif %}
+  {% if shell.role.can_manage_backup() %}
+  <a class="subnav-link" href="/admin/backup">Backup Data</a>
+  {% endif %}
+</nav>
 
-  <form method="post" action="/admin/settings">
-    {% if can_edit %}
-    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    {% endif %}
-    <div class="form-grid">
-      <div class="form-group">
-        <label for="clinic_name">Nama Klinik</label>
-        <input id="clinic_name" name="clinic_name" type="text" required value="{{ clinic_name }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group">
-        <label for="doctor_name">Nama Dokter</label>
-        <input id="doctor_name" name="doctor_name" type="text" required value="{{ doctor_name }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group">
-        <label for="doctor_sip">Nomor SIP</label>
-        <input id="doctor_sip" name="doctor_sip" type="text" value="{{ doctor_sip }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group">
-        <label for="phone">Nomor Telepon</label>
-        <input id="phone" name="phone" type="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group span-2">
-        <label for="address">Alamat</label>
-        <input id="address" name="address" type="text" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group">
-        <label for="receipt_footer">Catatan Bawah Struk</label>
-        <input id="receipt_footer" name="receipt_footer" type="text" value="{{ receipt_footer }}"{% if !can_edit %} disabled{% endif %}>
-      </div>
-      <div class="form-group">
-        <label for="thermal_width_mm">Lebar Kertas Thermal</label>
-        <select id="thermal_width_mm" name="thermal_width_mm"{% if !can_edit %} disabled{% endif %}>
-          <option value="80"{% if thermal_width_mm == 80 %} selected{% endif %}>80 mm</option>
-          <option value="58"{% if thermal_width_mm == 58 %} selected{% endif %}>58 mm</option>
-        </select>
+<div class="split-7-5">
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">Profil Klinik &amp; Kepala Surat</h2>
+        <p class="page-subtitle">Perubahan langsung tampil di struk kasir dan surat keterangan pasien.</p>
       </div>
     </div>
-    {% if can_edit %}
-    <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+
+    {% match form_error %}
+    {% when Some with (msg) %}
+    <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
+    {% when None %}
+    {% endmatch %}
+
+    <form method="post" action="/admin/settings" class="form-stack">
+      {% if can_edit %}
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+      {% endif %}
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="clinic_name">Nama Klinik</label>
+          <input id="clinic_name" name="clinic_name" type="text" required value="{{ clinic_name }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group">
+          <label for="phone">Nomor Telepon</label>
+          <input id="phone" name="phone" type="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group">
+          <label for="doctor_name">Dokter Penanggung Jawab</label>
+          <input id="doctor_name" name="doctor_name" type="text" required value="{{ doctor_name }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group">
+          <label for="doctor_sip">Nomor SIP</label>
+          <input id="doctor_sip" name="doctor_sip" type="text" class="mono" value="{{ doctor_sip }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group span-2">
+          <label for="address">Alamat Lengkap</label>
+          <input id="address" name="address" type="text" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group">
+          <label for="receipt_footer">Catatan Bawah Struk</label>
+          <input id="receipt_footer" name="receipt_footer" type="text" value="{{ receipt_footer }}"{% if !can_edit %} disabled{% endif %}>
+        </div>
+        <div class="form-group">
+          <label for="thermal_width_mm">Lebar Kertas Thermal</label>
+          <select id="thermal_width_mm" name="thermal_width_mm"{% if !can_edit %} disabled{% endif %}>
+            <option value="80"{% if thermal_width_mm == 80 %} selected{% endif %}>80 mm (Standar)</option>
+            <option value="58"{% if thermal_width_mm == 58 %} selected{% endif %}>58 mm (Kecil)</option>
+          </select>
+        </div>
+      </div>
+      {% if can_edit %}
+      <div class="form-actions form-actions-end">
+        <button type="submit" class="btn btn-primary">Simpan Profil Klinik</button>
+      </div>
+      {% endif %}
+    </form>
+  </section>
+
+  <aside class="card form-stack">
+    <div class="card-head" style="margin-bottom:0;">
+      <h2 class="card-title">Informasi Server &amp; Mode Koneksi</h2>
+    </div>
+    <div class="info-kv">
+      <div class="info-row">
+        <span class="text-muted">Alamat LAN Lokal</span>
+        <span class="batch-pill">{{ shell.lan_address }}</span>
+      </div>
+      <div class="info-row">
+        <span class="text-muted">Status Penyimpanan</span>
+        <span class="badge badge-success">Penyimpanan Lokal Aktif</span>
+      </div>
+      <div class="info-row">
+        <span class="text-muted">Versi Aplikasi</span>
+        <span class="mono">adm-medic v1.0</span>
+      </div>
+    </div>
+    <div class="alert alert-info" role="status">
+      Seluruh data pasien saat ini disimpan lokal di komputer server klinik agar tetap berjalan cepat meski tanpa internet. Mode sinkronisasi online disiapkan pada pembaruan berikutnya.
+    </div>
+    {% if shell.role.can_manage_users() || shell.role.can_manage_backup() %}
+    <div class="quick-actions">
+      {% if shell.role.can_manage_users() %}
+      <a class="btn btn-secondary" href="/admin/users">Kelola Staf</a>
+      {% endif %}
+      {% if shell.role.can_manage_backup() %}
+      <a class="btn btn-outline-brand" href="/admin/backup">Backup Data</a>
+      {% endif %}
+    </div>
     {% endif %}
-  </form>
-</section>
+  </aside>
+</div>
 {% endblock %}

@@ -11,35 +11,42 @@
 
 {% if can_edit %}
 <section class="card">
-  <h2 class="card-title">Tambah Tarif Baru</h2>
+  <div class="card-head">
+    <h2 class="card-title">Tambah Tarif Baru</h2>
+  </div>
   {% match form_error %}
   {% when Some with (msg) %}
-  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
   {% when None %}
   {% endmatch %}
-  <form method="post" action="/billing/tariffs">
+  <form method="post" action="/billing/tariffs" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <div class="form-grid">
+    <div class="form-grid-3">
       <div class="form-group">
         <label for="name">Nama Tindakan / Layanan</label>
         <input id="name" name="name" type="text" required placeholder="Contoh: Konsultasi Dokter Umum">
       </div>
       <div class="form-group">
         <label for="code">Kode Tarif (Opsional)</label>
-        <input id="code" name="code" type="text" placeholder="Otomatis jika dikosongkan">
+        <input id="code" name="code" type="text" class="mono" placeholder="Otomatis jika dikosongkan">
       </div>
       <div class="form-group">
         <label for="price">Tarif (Rp)</label>
-        <input id="price" name="price" type="number" min="0" required value="0">
+        <input id="price" name="price" type="number" min="0" class="mono" required value="0">
       </div>
     </div>
-    <button type="submit" class="btn btn-primary">Simpan Tarif</button>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary">Simpan Tarif</button>
+    </div>
   </form>
 </section>
 {% endif %}
 
-<section class="card">
-  <h2 class="card-title">Daftar Tarif Tersedia</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Daftar Tarif Tersedia</h2>
+    <span class="label-sm">{{ tariffs.len() }} tarif</span>
+  </div>
   {% if tariffs.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Belum ada tarif tindakan</p>
@@ -59,9 +66,9 @@
       <tbody>
         {% for t in tariffs %}
         <tr>
-          <td><code>{{ t.code }}</code></td>
-          <td><strong>{{ t.name }}</strong></td>
-          <td class="text-right">{{ t.price_label }}</td>
+          <td><span class="batch-pill">{{ t.code }}</span></td>
+          <td><span class="cell-title">{{ t.name }}</span></td>
+          <td class="text-right mono">{{ t.price_label }}</td>
           <td>
             {% if t.is_active %}
             <span class="badge badge-success">Aktif</span>

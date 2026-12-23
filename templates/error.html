@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ status_code }} — {{ title }}</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=2">
+  <link rel="stylesheet" href="/static/css/app.css?v=3">
 </head>
 <body>
   <main class="auth-shell">
     <section class="auth-card">
       <span class="badge badge-danger">Kode {{ status_code }}</span>
-      <h1 class="page-title" style="margin-top: 12px;">{{ title }}</h1>
-      <p class="page-subtitle" style="margin: 8px 0 20px;">{{ message }}</p>
+      <h1 class="page-title mt-3">{{ title }}</h1>
+      <p class="page-subtitle mt-2 mb-3">{{ message }}</p>
       <a class="btn btn-primary" href="{{ back_href }}">{{ back_label }}</a>
     </section>
   </main>

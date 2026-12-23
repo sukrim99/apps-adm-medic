@@ -268,7 +268,6 @@ async fn emr_rbac_csrf_and_rx_row_enforced() {
     let (doc_cookie, _) = login(&clinic.app, "dokter").await;
 
     for (cookie, csrf, label) in [
-        (&admin_cookie, &admin_csrf, "admin"),
         (&resep_cookie, &resep_csrf, "resep"),
         (&asst_cookie, &asst_csrf, "asisten"),
     ] {
@@ -301,24 +300,24 @@ async fn emr_rbac_csrf_and_rx_row_enforced() {
         );
     }
 
-    // Doctor can access all GET endpoints
-    assert_eq!(
-        get_status(&clinic.app, "/emr", &doc_cookie).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        get_status(&clinic.app, "/emr/rx-row", &doc_cookie).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        get_status(
-            &clinic.app,
-            &format!("/emr/{}", clinic.visit_id),
-            &doc_cookie
-        )
-        .await,
-        StatusCode::OK
-    );
+    // Admin and Doctor can access all GET endpoints
+    for (cookie, label) in [(&admin_cookie, "admin"), (&doc_cookie, "dokter")] {
+        assert_eq!(
+            get_status(&clinic.app, "/emr", cookie).await,
+            StatusCode::OK,
+            "{label} GET /emr"
+        );
+        assert_eq!(
+            get_status(&clinic.app, "/emr/rx-row", cookie).await,
+            StatusCode::OK,
+            "{label} GET /emr/rx-row"
+        );
+        assert_eq!(
+            get_status(&clinic.app, &format!("/emr/{}", clinic.visit_id), cookie).await,
+            StatusCode::OK,
+            "{label} GET /emr/id"
+        );
+    }
 
     // Missing CSRF -> 403
     let no_csrf = post_form(
@@ -329,6 +328,16 @@ async fn emr_rbac_csrf_and_rx_row_enforced() {
     )
     .await;
     assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+
+    // Admin can also submit EMR with valid CSRF
+    let admin_submit = post_form(
+        &clinic.app,
+        &format!("/emr/{}", clinic.visit_id),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&assessment=ISPA+ringan"),
+    )
+    .await;
+    assert_eq!(admin_submit.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

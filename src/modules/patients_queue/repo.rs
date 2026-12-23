@@ -21,16 +21,39 @@ pub struct PatientRow {
 }
 
 #[derive(Debug, Clone, FromRow)]
+pub struct PatientListRow {
+    pub id: i64,
+    pub rm_number: String,
+    pub nik: Option<String>,
+    pub full_name: String,
+    pub birth_date: String,
+    pub gender: String,
+    pub phone: String,
+    pub address: String,
+    pub allergies: String,
+    pub last_visit_date: Option<String>,
+    pub today_queue_number: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
 pub struct QueueItemRow {
     pub visit_id: i64,
     pub queue_number: String,
     pub patient_id: i64,
     pub rm_number: String,
     pub patient_name: String,
+    pub birth_date: String,
+    pub gender: String,
     pub allergies: String,
     pub status: String,
     pub chief_complaint: String,
     pub created_at: String,
+    pub systolic_mmhg: Option<i64>,
+    pub diastolic_mmhg: Option<i64>,
+    pub temperature_c: Option<f64>,
+    pub rx_item_count: i64,
+    pub invoice_total: Option<i64>,
+    pub payment_method: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -45,9 +68,13 @@ pub struct PatientVisitHistoryRow {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QueueStats {
     pub total: i64,
+    pub active_count: i64,
     pub waiting_assistant: i64,
     pub waiting_doctor: i64,
+    pub waiting_pharmacy: i64,
+    pub waiting_cashier: i64,
     pub waiting_pharmacy_cashier: i64,
+    pub paid_count: i64,
 }
 
 pub struct PatientInput<'a> {
@@ -127,6 +154,56 @@ pub async fn search_patients(
     Ok(rows)
 }
 
+pub async fn get_next_rm_preview(pool: &SqlitePool) -> Result<String, AppError> {
+    let max_id: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM patients;")
+        .fetch_one(pool)
+        .await?;
+    Ok(format_rm_number(max_id + 1))
+}
+
+pub async fn search_patients_with_visit_meta(
+    pool: &SqlitePool,
+    query: &str,
+    today: &str,
+    limit: i64,
+) -> Result<Vec<PatientListRow>, AppError> {
+    let trimmed = query.trim();
+    let rows = if trimmed.is_empty() {
+        sqlx::query_as::<_, PatientListRow>(
+            "SELECT p.id, p.rm_number, p.nik, p.full_name, p.birth_date, p.gender,
+                    p.phone, p.address, p.allergies,
+                    (SELECT MAX(v.visit_date) FROM visits v WHERE v.patient_id = p.id AND v.status != 'CANCELLED') AS last_visit_date,
+                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status != 'CANCELLED' ORDER BY v.id DESC LIMIT 1) AS today_queue_number
+             FROM patients p
+             ORDER BY p.id DESC LIMIT ?2;",
+        )
+        .bind(today)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    } else {
+        let pattern = format!("%{trimmed}%");
+        sqlx::query_as::<_, PatientListRow>(
+            "SELECT p.id, p.rm_number, p.nik, p.full_name, p.birth_date, p.gender,
+                    p.phone, p.address, p.allergies,
+                    (SELECT MAX(v.visit_date) FROM visits v WHERE v.patient_id = p.id AND v.status != 'CANCELLED') AS last_visit_date,
+                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status != 'CANCELLED' ORDER BY v.id DESC LIMIT 1) AS today_queue_number
+             FROM patients p
+             WHERE p.full_name LIKE ?2
+                OR p.rm_number LIKE ?2
+                OR p.phone LIKE ?2
+                OR COALESCE(p.nik, '') LIKE ?2
+             ORDER BY p.id DESC LIMIT ?3;",
+        )
+        .bind(today)
+        .bind(pattern)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows)
+}
+
 pub async fn get_patient(
     pool: &SqlitePool,
     patient_id: PatientId,
@@ -190,6 +267,94 @@ pub async fn create_patient(
 
     tx.commit().await?;
     Ok((PatientId(patient_id), rm_number))
+}
+
+pub async fn create_patient_and_visit(
+    pool: &SqlitePool,
+    input: PatientInput<'_>,
+    visit_date: &str,
+    chief_complaint: &str,
+    actor_id: UserId,
+) -> Result<(PatientId, String, VisitId, String), AppError> {
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let max_id: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM patients;")
+        .fetch_one(&mut *tx)
+        .await?;
+    let rm_number = format_rm_number(max_id + 1);
+
+    let res = sqlx::query(
+        "INSERT INTO patients (rm_number, nik, full_name, birth_date, gender, phone, address, allergies, blood_type, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10);",
+    )
+    .bind(&rm_number)
+    .bind(input.nik)
+    .bind(input.full_name)
+    .bind(input.birth_date)
+    .bind(input.gender)
+    .bind(input.phone)
+    .bind(input.address)
+    .bind(input.allergies)
+    .bind(input.blood_type)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(db_err) if db_err.is_unique_violation() => {
+            AppError::Conflict("NIK tersebut sudah terdaftar pada pasien lain.".to_string())
+        }
+        other => AppError::Database(other),
+    })?;
+
+    let patient_id = res.last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'PATIENT_CREATE', 'patient', ?2, 'Data pasien baru ditambahkan', ?3);",
+    )
+    .bind(actor_id.0)
+    .bind(patient_id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let today_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM visits WHERE visit_date = ?1;")
+        .bind(visit_date)
+        .fetch_one(&mut *tx)
+        .await?;
+    let queue_number = format_queue_number(today_count + 1);
+
+    let vres = sqlx::query(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'REGISTERED', ?4, ?5, ?6, ?6);",
+    )
+    .bind(visit_date)
+    .bind(&queue_number)
+    .bind(patient_id)
+    .bind(chief_complaint)
+    .bind(actor_id.0)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let visit_id = vres.last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'VISIT_REGISTER', 'visit', ?2, 'Kunjungan baru didaftarkan ke antrean harian', ?3);",
+    )
+    .bind(actor_id.0)
+    .bind(visit_id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((
+        PatientId(patient_id),
+        rm_number,
+        VisitId(visit_id),
+        queue_number,
+    ))
 }
 
 pub async fn update_patient(
@@ -385,12 +550,14 @@ pub async fn cancel_visit(
 }
 
 pub async fn get_queue_stats(pool: &SqlitePool, visit_date: &str) -> Result<QueueStats, AppError> {
-    let row: (i64, i64, i64, i64) = sqlx::query_as(
+    let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT
             COUNT(CASE WHEN status != 'CANCELLED' THEN 1 END),
             COUNT(CASE WHEN status = 'REGISTERED' THEN 1 END),
             COUNT(CASE WHEN status = 'VITALS_DONE' THEN 1 END),
-            COUNT(CASE WHEN status IN ('EXAMINED', 'DISPENSED') THEN 1 END)
+            COUNT(CASE WHEN status = 'EXAMINED' THEN 1 END),
+            COUNT(CASE WHEN status = 'DISPENSED' THEN 1 END),
+            COUNT(CASE WHEN status = 'PAID' THEN 1 END)
          FROM visits
          WHERE visit_date = ?1;",
     )
@@ -398,11 +565,16 @@ pub async fn get_queue_stats(pool: &SqlitePool, visit_date: &str) -> Result<Queu
     .fetch_one(pool)
     .await?;
 
+    let waiting_pharmacy_cashier = row.3 + row.4;
     Ok(QueueStats {
         total: row.0,
+        active_count: row.1 + row.2 + row.3 + row.4,
         waiting_assistant: row.1,
         waiting_doctor: row.2,
-        waiting_pharmacy_cashier: row.3,
+        waiting_pharmacy: row.3,
+        waiting_cashier: row.4,
+        waiting_pharmacy_cashier,
+        paid_count: row.5,
     })
 }
 
@@ -412,16 +584,23 @@ pub async fn list_today_queue(
 ) -> Result<Vec<QueueItemRow>, AppError> {
     let rows = sqlx::query_as::<_, QueueItemRow>(
         "SELECT v.id AS visit_id, v.queue_number, v.patient_id, p.rm_number,
-                p.full_name AS patient_name, p.allergies, v.status, v.chief_complaint, v.created_at
+                p.full_name AS patient_name, p.birth_date, p.gender, p.allergies,
+                v.status, v.chief_complaint, v.created_at,
+                vt.systolic_mmhg, vt.diastolic_mmhg, vt.temperature_c,
+                COALESCE((SELECT COUNT(*) FROM prescription_items pi WHERE pi.prescription_id = pr.id), 0) AS rx_item_count,
+                inv.total_amount AS invoice_total, inv.payment_method
          FROM visits v
          INNER JOIN patients p ON p.id = v.patient_id
+         LEFT JOIN vitals vt ON vt.visit_id = v.id
+         LEFT JOIN prescriptions pr ON pr.visit_id = v.id AND pr.status != 'CANCELLED'
+         LEFT JOIN invoices inv ON inv.visit_id = v.id AND inv.status != 'VOID'
          WHERE v.visit_date = ?1
          ORDER BY
             CASE v.status
-                WHEN 'REGISTERED' THEN 1
-                WHEN 'VITALS_DONE' THEN 2
-                WHEN 'EXAMINED' THEN 3
-                WHEN 'DISPENSED' THEN 4
+                WHEN 'VITALS_DONE' THEN 1
+                WHEN 'EXAMINED' THEN 2
+                WHEN 'DISPENSED' THEN 3
+                WHEN 'REGISTERED' THEN 4
                 WHEN 'PAID' THEN 5
                 ELSE 6
             END,

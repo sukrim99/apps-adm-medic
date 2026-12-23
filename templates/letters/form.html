@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Surat Medis Pasien <span class="badge badge-brand">{{ queue_number }}</span></h1>
+    <h1 class="page-title">Surat Medis Pasien <span class="badge badge-brand mono">{{ queue_number }}</span></h1>
     <p class="page-subtitle">{{ patient_name }} &bull; No. RM: {{ rm_number }} &bull; Lahir: {{ birth_date }} &bull; {{ gender_label }}</p>
   </div>
   <div class="quick-actions">
@@ -19,8 +19,10 @@
 {% endmatch %}
 
 <section class="card">
-  <h2 class="card-title">Terbitkan Surat Medis Baru</h2>
-  <form method="post" action="/letters/visit/{{ visit_id }}">
+  <div class="card-head">
+    <h2 class="card-title">Terbitkan Surat Medis Baru</h2>
+  </div>
+  <form method="post" action="/letters/visit/{{ visit_id }}" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
 
     <div class="form-group">
@@ -33,12 +35,12 @@
       <span class="form-hint">Pilih jenis surat, lalu isi bagian yang sesuai di bawah ini.</span>
     </div>
 
-    <div class="card">
-      <h3 class="card-title">Khusus Surat Keterangan Sakit</h3>
-      <div class="form-grid">
+    <div class="card card-compact">
+      <h3 class="card-title-sm mb-2">Khusus Surat Keterangan Sakit</h3>
+      <div class="form-grid-3">
         <div class="form-group">
           <label for="sick_days">Lama Istirahat (Hari)</label>
-          <input id="sick_days" name="sick_days" type="number" min="1" max="30" value="{{ sick_days }}">
+          <input id="sick_days" name="sick_days" type="number" min="1" max="30" class="mono" value="{{ sick_days }}">
         </div>
         <div class="form-group">
           <label for="start_date">Tanggal Mulai Istirahat</label>
@@ -51,42 +53,44 @@
       </div>
     </div>
 
-    <div class="card">
-      <h3 class="card-title">Khusus Surat Keterangan Sehat</h3>
+    <div class="card card-compact">
+      <h3 class="card-title-sm mb-2">Khusus Surat Keterangan Sehat</h3>
       <div class="form-group">
         <label for="purpose">Keperluan Surat Sehat</label>
         <input id="purpose" name="purpose" type="text" value="{{ purpose }}" placeholder="Contoh: Melamar pekerjaan, pendaftaran sekolah, olahraga">
       </div>
     </div>
 
-    <div class="card">
-      <h3 class="card-title">Khusus Surat Rujukan</h3>
-      <div class="form-grid">
+    <div class="card card-compact">
+      <h3 class="card-title-sm mb-2">Khusus Surat Rujukan</h3>
+      <div class="form-stack">
         <div class="form-group">
           <label for="referral_target">Tujuan Rujukan (RS / Poli / Dokter Spesialis)</label>
           <input id="referral_target" name="referral_target" type="text" value="{{ referral_target }}" placeholder="Contoh: Poli Penyakit Dalam RSUD">
         </div>
-        <div class="form-group span-2">
+        <div class="form-group">
           <label for="referral_reason">Alasan / Indikasi Rujukan</label>
-          <textarea id="referral_reason" name="referral_reason" placeholder="Ringkasan keluhan, pemeriksaan, dan alasan rujukan">{{ referral_reason }}</textarea>
+          <textarea id="referral_reason" name="referral_reason" rows="2" placeholder="Ringkasan keluhan, pemeriksaan, dan alasan rujukan">{{ referral_reason }}</textarea>
         </div>
       </div>
     </div>
 
     <div class="form-group">
       <label for="notes">Catatan Tambahan (Opsional)</label>
-      <textarea id="notes" name="notes" placeholder="Tambahkan catatan lain yang perlu tercantum di surat">{{ notes }}</textarea>
+      <textarea id="notes" name="notes" rows="2" placeholder="Tambahkan catatan lain yang perlu tercantum di surat">{{ notes }}</textarea>
     </div>
 
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Simpan &amp; Terbitkan Surat</button>
+    <div class="form-actions form-actions-between">
       <a class="btn btn-secondary" href="/emr">Batal</a>
+      <button type="submit" class="btn btn-primary">Simpan &amp; Terbitkan Surat</button>
     </div>
   </form>
 </section>
 
-<section class="card">
-  <h2 class="card-title">Surat yang Sudah Diterbitkan untuk Kunjungan Ini</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Surat yang Sudah Diterbitkan untuk Kunjungan Ini</h2>
+  </div>
   {% if existing_letters.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Belum ada surat medis</p>
@@ -106,11 +110,11 @@
       <tbody>
         {% for l in existing_letters %}
         <tr>
-          <td><strong>{{ l.letter_number }}</strong></td>
+          <td><span class="batch-pill">{{ l.letter_number }}</span></td>
           <td><span class="badge badge-info">{{ l.type_label }}</span></td>
-          <td>{{ l.issued_at }}</td>
+          <td class="mono text-muted">{{ l.issued_at }}</td>
           <td class="text-right">
-            <div class="quick-actions" style="justify-content: flex-end;">
+            <div class="quick-actions" style="justify-content:flex-end;">
               <a class="btn btn-primary btn-sm" href="/letters/{{ l.id }}/print?paper=a4">Cetak A4</a>
               <a class="btn btn-secondary btn-sm" href="/letters/{{ l.id }}/print?paper=a5">Cetak A5</a>
             </div>

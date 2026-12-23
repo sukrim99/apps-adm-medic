@@ -257,10 +257,10 @@ async fn backup_page(
     State(state): State<AppState>,
     Query(query): Query<MsgQuery>,
 ) -> Result<Response, AppError> {
-    require_role(&auth, &[Role::Admin])?;
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
 
     let clinic_name = load_clinic_name(&state.pool).await?;
-    let shell = ShellContext::from_user(clinic_name, &auth, "reports");
+    let shell = ShellContext::from_user(clinic_name, &auth, "backup");
     let backup_dir_display = state.config.backup_dir.display().to_string();
 
     let dir_for_list = state.config.backup_dir.clone();
@@ -291,7 +291,7 @@ async fn backup_now_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    require_role(&auth, &[Role::Admin])?;
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
 
     let form_csrf = parse_form_pairs(&body)
         .into_iter()
@@ -309,7 +309,7 @@ async fn download_backup(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
 ) -> Result<Response, AppError> {
-    require_role(&auth, &[Role::Admin])?;
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
 
     if !is_valid_backup_filename(&filename) {
         return Err(AppError::Validation(

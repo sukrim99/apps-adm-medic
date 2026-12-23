@@ -9,8 +9,11 @@
   <a class="btn btn-secondary" href="/">Kembali ke Beranda</a>
 </div>
 
-<section class="card">
-  <h2 class="card-title">Daftar Pasien Siap Diperiksa</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Daftar Pasien Siap Diperiksa</h2>
+    <span class="label-sm">{{ items.len() }} pasien</span>
+  </div>
   {% if items.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Belum ada pasien dalam antrean dokter</p>
@@ -21,28 +24,29 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th scope="col">No. Antrean</th>
+          <th scope="col">Antrean</th>
           <th scope="col">Pasien</th>
           <th scope="col">Keluhan Awal</th>
           <th scope="col">Status</th>
-          <th scope="col">Aksi</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
       <tbody>
         {% for item in items %}
         <tr>
-          <td><span class="badge badge-brand">{{ item.queue_number }}</span></td>
+          <td><span class="mono text-brand" style="font-weight:700;">{{ item.queue_number }}</span></td>
           <td>
-            <strong>{{ item.patient_name }}</strong>
-            {% if item.has_allergies %}
-            <span class="badge badge-danger">Alergi</span>
-            {% endif %}
-            <br>
-            <span class="text-muted">{{ item.rm_number }}</span>
+            <div class="flex-wrap-gap">
+              <span class="cell-title">{{ item.patient_name }}</span>
+              {% if item.has_allergies %}
+              <span class="badge badge-danger">Alergi</span>
+              {% endif %}
+            </div>
+            <div class="cell-sub mono">{{ item.rm_number }}</div>
           </td>
-          <td>{{ item.chief_complaint }}</td>
+          <td class="text-muted">{% if item.chief_complaint.is_empty() %}-{% else %}{{ item.chief_complaint }}{% endif %}</td>
           <td><span class="badge {{ item.badge_class }}">{{ item.status_label }}</span></td>
-          <td>
+          <td class="text-right">
             <a class="btn btn-primary" href="/emr/{{ item.visit_id }}">{{ item.action_label }}</a>
           </td>
         </tr>

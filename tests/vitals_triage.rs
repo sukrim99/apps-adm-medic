@@ -278,3 +278,58 @@ async fn vitals_validation_allergy_sync_audit_and_rbac() {
     .await;
     assert_eq!(doc_update.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn vitals_accepts_optional_empty_fields_and_chief_complaint_only_and_rejects_all_empty() {
+    let (app, pool, visit_id) = setup().await;
+    let (asst_cookie, asst_csrf) = login(&app, "asisten").await;
+
+    // Reject when all fields including chief_complaint and notes are empty
+    let empty_resp = post_form(
+        &app,
+        &format!("/vitals/{visit_id}"),
+        &asst_cookie,
+        format!(
+            "_csrf={asst_csrf}&systolic_mmhg=&diastolic_mmhg=&heart_rate_bpm=&temperature_c=&respiratory_rate=&weight_kg=&height_cm=&spo2_pct=&chief_complaint=+++&notes=+++"
+        ),
+    )
+    .await;
+    assert_eq!(empty_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Succeed with only chief_complaint filled
+    let complaint_resp = post_form(
+        &app,
+        &format!("/vitals/{visit_id}"),
+        &asst_cookie,
+        format!(
+            "_csrf={asst_csrf}&systolic_mmhg=&diastolic_mmhg=&heart_rate_bpm=&temperature_c=&respiratory_rate=&weight_kg=&height_cm=&spo2_pct=&chief_complaint=Pusing+sejak+pagi&notes="
+        ),
+    )
+    .await;
+    assert_eq!(complaint_resp.status(), StatusCode::SEE_OTHER);
+
+    // Succeed with 5 optional fields empty and only BP + weight filled
+    let partial_resp = post_form(
+        &app,
+        &format!("/vitals/{visit_id}"),
+        &asst_cookie,
+        format!(
+            "_csrf={asst_csrf}&systolic_mmhg=120&diastolic_mmhg=80&heart_rate_bpm=&temperature_c=&respiratory_rate=&weight_kg=60.5&height_cm=&spo2_pct=&chief_complaint=&notes="
+        ),
+    )
+    .await;
+    assert_eq!(partial_resp.status(), StatusCode::SEE_OTHER);
+
+    let (sys, dia, weight, hr): (Option<i64>, Option<i64>, Option<f64>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT systolic_mmhg, diastolic_mmhg, weight_kg, heart_rate_bpm FROM vitals WHERE visit_id = ?1;",
+        )
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sys, Some(120));
+    assert_eq!(dia, Some(80));
+    assert_eq!(weight, Some(60.5));
+    assert_eq!(hr, None);
+}

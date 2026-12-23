@@ -501,7 +501,16 @@ async fn rbac_csrf_and_tariff_management_enforced() {
     .await;
     assert_eq!(bad_state.status(), StatusCode::CONFLICT);
 
-    // Doctor can view /billing and /billing/tariffs
+    // Doctor can view /billing and /billing/tariffs and accept payment
+    let (doctor_visit_id, _) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-006",
+        "Hendra Gunawan",
+        "RM-000006",
+        "DISPENSED",
+    )
+    .await;
     assert_eq!(
         get_page(&app, "/billing", &doctor_cookie).await.status(),
         StatusCode::OK
@@ -512,29 +521,16 @@ async fn rbac_csrf_and_tariff_management_enforced() {
             .status(),
         StatusCode::OK
     );
-
-    // Doctor cannot pay or create tariffs
     assert_eq!(
         post_form(
             &app,
-            &format!("/billing/{visit_id}/pay"),
+            &format!("/billing/{doctor_visit_id}/pay"),
             &doctor_cookie,
             format!("_csrf={doctor_csrf}&discount_amount=0&payment_method=CASH&paid_amount=65000"),
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        post_form(
-            &app,
-            "/billing/tariffs",
-            &doctor_cookie,
-            format!("_csrf={doctor_csrf}&name=Suntik&price=25000"),
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::SEE_OTHER
     );
 
     // Receptionist and Assistant get 403 on GET & POST /billing/tariffs
@@ -616,4 +612,20 @@ async fn rbac_csrf_and_tariff_management_enforced() {
     )
     .await;
     assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+    // Doctor can also create tariffs
+    let doc_tariff = post_form(
+        &app,
+        "/billing/tariffs",
+        &doctor_cookie,
+        format!("_csrf={doctor_csrf}&code=&name=Suntik&price=25000"),
+    )
+    .await;
+    assert_eq!(doc_tariff.status(), StatusCode::SEE_OTHER);
+    let tariff_audit_after_doc: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'TARIFF_CREATE';")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(tariff_audit_after_doc, 2);
 }

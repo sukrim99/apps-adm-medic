@@ -241,7 +241,7 @@ async fn patients_rm_search_queue_cancel_and_rbac() {
             .unwrap();
     assert_eq!(cancel_audit, 1);
 
-    // 6. RBAC & CSRF checks
+    // 6. RBAC & CSRF checks (Doctor now has full registration & queue access)
     let (doc_get, _) = get_text(&app, "/patients", &doc_cookie).await;
     assert_eq!(doc_get, StatusCode::OK);
 
@@ -249,19 +249,19 @@ async fn patients_rm_search_queue_cancel_and_rbac() {
         &app,
         "/patients",
         &doc_cookie,
-        format!("_csrf={doc_csrf}&full_name=X&birth_date=1990-01-01&gender=L"),
+        format!("_csrf={doc_csrf}&full_name=Pasien+Dokter&birth_date=1990-01-01&gender=L"),
     )
     .await;
-    assert_eq!(doc_post_patient.status(), StatusCode::FORBIDDEN);
+    assert_eq!(doc_post_patient.status(), StatusCode::SEE_OTHER);
 
     let doc_post_visit = post_form(
         &app,
         "/visits",
         &doc_cookie,
-        format!("_csrf={doc_csrf}&patient_id=1"),
+        format!("_csrf={doc_csrf}&patient_id=1&chief_complaint=Kontrol"),
     )
     .await;
-    assert_eq!(doc_post_visit.status(), StatusCode::FORBIDDEN);
+    assert_eq!(doc_post_visit.status(), StatusCode::SEE_OTHER);
 
     let no_csrf = post_form(
         &app,
