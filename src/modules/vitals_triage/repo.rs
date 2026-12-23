@@ -26,7 +26,9 @@ pub struct VisitVitalsDetailRow {
     pub patient_name: String,
     pub birth_date: String,
     pub gender: String,
+    pub phone: String,
     pub allergies: String,
+    pub last_visit_date: Option<String>,
     pub systolic_mmhg: Option<i64>,
     pub diastolic_mmhg: Option<i64>,
     pub heart_rate_bpm: Option<i64>,
@@ -111,10 +113,12 @@ pub fn validate_vitals_input(input: &VitalsInput) -> Result<(), AppError> {
         || input.weight_kg.is_some()
         || input.height_cm.is_some()
         || input.spo2_pct.is_some()
+        || !input.chief_complaint.trim().is_empty()
         || !input.notes.trim().is_empty();
     if !has_any_metric {
         return Err(AppError::Validation(
-            "Isi minimal satu pengukuran tanda vital atau catatan pemeriksaan awal.".to_string(),
+            "Isi minimal satu pengukuran tanda vital, keluhan awal, atau catatan pemeriksaan."
+                .to_string(),
         ));
     }
     Ok(())
@@ -147,7 +151,8 @@ pub async fn get_visit_vitals_detail(
     let row = sqlx::query_as::<_, VisitVitalsDetailRow>(
         "SELECT v.id AS visit_id, v.queue_number, v.visit_date, v.status, v.chief_complaint,
                 p.id AS patient_id, p.rm_number, p.full_name AS patient_name,
-                p.birth_date, p.gender, p.allergies,
+                p.birth_date, p.gender, p.phone, p.allergies,
+                (SELECT MAX(v2.visit_date) FROM visits v2 WHERE v2.patient_id = p.id AND v2.id != v.id AND v2.status != 'CANCELLED') AS last_visit_date,
                 vt.systolic_mmhg, vt.diastolic_mmhg, vt.heart_rate_bpm, vt.temperature_c,
                 vt.respiratory_rate, vt.weight_kg, vt.height_cm, vt.spo2_pct, vt.notes
          FROM visits v
@@ -225,12 +230,30 @@ pub async fn save_vitals_and_advance(
     .execute(&mut *tx)
     .await?;
 
+    let prev_allergies: String =
+        sqlx::query_scalar("SELECT allergies FROM patients WHERE id = ?1;")
+            .bind(patient_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
     sqlx::query("UPDATE patients SET allergies = ?1, updated_at = ?2 WHERE id = ?3;")
         .bind(input.allergies.trim())
         .bind(&now)
         .bind(patient_id)
         .execute(&mut *tx)
         .await?;
+
+    if prev_allergies.trim() != input.allergies.trim() {
+        sqlx::query(
+            "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+             VALUES (?1, 'PATIENT_ALLERGY_UPDATE', 'patient', ?2, 'Catatan alergi pasien diperbarui', ?3);",
+        )
+        .bind(actor_id.0)
+        .bind(patient_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     if current == VisitStatus::Registered && current.can_transition_to(VisitStatus::VitalsDone) {
         sqlx::query(
@@ -289,6 +312,26 @@ mod tests {
             ..VitalsInput::default()
         };
         assert!(validate_vitals_input(&bad_bp).is_err());
+
+        let partial_vitals = VitalsInput {
+            systolic_mmhg: Some(120),
+            weight_kg: Some(60.5),
+            ..VitalsInput::default()
+        };
+        assert!(validate_vitals_input(&partial_vitals).is_ok());
+
+        let complaint_only = VitalsInput {
+            chief_complaint: "Demam ringan sejak kemarin".to_string(),
+            ..VitalsInput::default()
+        };
+        assert!(validate_vitals_input(&complaint_only).is_ok());
+
+        let empty_all = VitalsInput {
+            chief_complaint: "   ".to_string(),
+            notes: "   ".to_string(),
+            ..VitalsInput::default()
+        };
+        assert!(validate_vitals_input(&empty_all).is_err());
         assert!(validate_vitals_input(&VitalsInput::default()).is_err());
     }
 }

@@ -209,11 +209,7 @@ async fn backup_routes_enforce_rbac_csrf_and_reject_path_traversal() {
     let (asst_cookie, asst_csrf) = login_as(&app, "asisten", "Password123").await;
     let (doc_cookie, doc_csrf) = login_as(&app, "dokter", "Password123").await;
 
-    for (cookie, csrf) in [
-        (&resep_cookie, &resep_csrf),
-        (&asst_cookie, &asst_csrf),
-        (&doc_cookie, &doc_csrf),
-    ] {
+    for (cookie, csrf) in [(&resep_cookie, &resep_csrf), (&asst_cookie, &asst_csrf)] {
         assert_eq!(
             send_get(&app, "/admin/backup", Some(cookie)).await.status(),
             StatusCode::FORBIDDEN
@@ -240,6 +236,25 @@ async fn backup_routes_enforce_rbac_csrf_and_reject_path_traversal() {
             StatusCode::FORBIDDEN
         );
     }
+
+    // Admin and Doctor can open backup page and trigger backup
+    assert_eq!(
+        send_get(&app, "/admin/backup", Some(&doc_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_form(
+            &app,
+            "/admin/backup/now",
+            Some(&doc_cookie),
+            &format!("_csrf={doc_csrf}")
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
 
     // Admin can open backup page
     assert_eq!(

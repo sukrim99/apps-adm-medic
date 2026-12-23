@@ -7,7 +7,8 @@ use serde::Deserialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::domain::{
-    format_rupiah, today_wib, today_wib_plus_days, PaymentMethod, Role, VisitStatus,
+    format_date_short_id, format_rupiah, today_wib, today_wib_plus_days, PaymentMethod, Role,
+    VisitStatus,
 };
 use crate::error::AppError;
 use crate::web::auth::{require_role, AuthUser};
@@ -142,6 +143,29 @@ struct ExpiringDbRow {
     unit: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct DailyRecapRowView {
+    pub date_display: String,
+    pub visit_count: i64,
+    pub service_label: String,
+    pub medicine_label: String,
+    pub total_label: String,
+}
+
+#[derive(Debug, FromRow)]
+struct DailyVisitDbRow {
+    day: String,
+    cnt: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct DailyRevenueDbRow {
+    day: String,
+    service_amt: i64,
+    medicine_amt: i64,
+    total_amt: i64,
+}
+
 #[derive(Template)]
 #[template(path = "reports/index.html")]
 pub struct ReportsIndexTemplate {
@@ -153,7 +177,9 @@ pub struct ReportsIndexTemplate {
     pub can_visits: bool,
     pub can_revenue: bool,
     pub can_stock: bool,
+    pub primary_export_type: &'static str,
     pub visits_total: i64,
+    pub visits_avg_per_day: i64,
     pub visits_paid: i64,
     pub visits_cancelled: i64,
     pub visit_rows: Vec<VisitReportRowView>,
@@ -163,9 +189,13 @@ pub struct ReportsIndexTemplate {
     pub revenue_transfer_label: String,
     pub revenue_service_label: String,
     pub revenue_medicine_label: String,
+    pub service_pct: i64,
+    pub medicine_pct: i64,
     pub revenue_rows: Vec<RevenueRowView>,
+    pub daily_recap_rows: Vec<DailyRecapRowView>,
     pub low_stock_rows: Vec<StockAlertRowView>,
     pub expiring_rows: Vec<ExpiringAlertRowView>,
+    pub stock_alert_total: usize,
 }
 
 pub fn router() -> Router<AppState> {
@@ -454,6 +484,68 @@ pub async fn load_stock_report(pool: &SqlitePool) -> Result<StockReportData, App
     })
 }
 
+pub async fn load_daily_recap(
+    pool: &SqlitePool,
+    start_date: &str,
+    end_date: &str,
+) -> Result<Vec<DailyRecapRowView>, AppError> {
+    let visit_counts = sqlx::query_as::<_, DailyVisitDbRow>(
+        "SELECT visit_date AS day, COUNT(*) AS cnt
+         FROM visits
+         WHERE visit_date >= ?1 AND visit_date <= ?2 AND status != 'CANCELLED'
+         GROUP BY visit_date;",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(pool)
+    .await?;
+
+    let rev_rows = sqlx::query_as::<_, DailyRevenueDbRow>(
+        "SELECT substr(i.paid_at, 1, 10) AS day,
+                COALESCE(SUM(CASE WHEN ii.item_type = 'SERVICE' THEN ii.line_total ELSE 0 END), 0) AS service_amt,
+                COALESCE(SUM(CASE WHEN ii.item_type = 'MEDICINE' THEN ii.line_total ELSE 0 END), 0) AS medicine_amt,
+                COALESCE((SELECT SUM(inv.total_amount) FROM invoices inv WHERE inv.status = 'PAID' AND substr(inv.paid_at, 1, 10) = substr(i.paid_at, 1, 10)), 0) AS total_amt
+         FROM invoices i
+         LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
+         WHERE i.status = 'PAID'
+           AND i.paid_at IS NOT NULL
+           AND substr(i.paid_at, 1, 10) >= ?1
+           AND substr(i.paid_at, 1, 10) <= ?2
+         GROUP BY substr(i.paid_at, 1, 10);",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(pool)
+    .await?;
+
+    let mut by_day: std::collections::BTreeMap<String, (i64, i64, i64, i64)> =
+        std::collections::BTreeMap::new();
+    for v in visit_counts {
+        let entry = by_day.entry(v.day).or_insert((0, 0, 0, 0));
+        entry.0 = checked_add_i64(entry.0, v.cnt)?;
+    }
+    for r in rev_rows {
+        let entry = by_day.entry(r.day).or_insert((0, 0, 0, 0));
+        entry.1 = checked_add_i64(entry.1, r.service_amt)?;
+        entry.2 = checked_add_i64(entry.2, r.medicine_amt)?;
+        entry.3 = r.total_amt;
+    }
+
+    let rows = by_day
+        .into_iter()
+        .rev()
+        .take(14)
+        .map(|(day, (cnt, svc, med, tot))| DailyRecapRowView {
+            date_display: format_date_short_id(&day),
+            visit_count: cnt,
+            service_label: format_rupiah(svc),
+            medicine_label: format_rupiah(med),
+            total_label: format_rupiah(tot),
+        })
+        .collect();
+    Ok(rows)
+}
+
 async fn reports_index(
     user: AuthUser,
     State(state): State<AppState>,
@@ -493,11 +585,45 @@ async fn reports_index(
         StockReportData::default()
     };
 
+    let daily_recap_rows = if can_revenue {
+        load_daily_recap(&state.pool, &start_date, &end_date).await?
+    } else {
+        Vec::new()
+    };
+
+    let days_span = match (
+        NaiveDate::parse_from_str(&start_date, "%Y-%m-%d"),
+        NaiveDate::parse_from_str(&end_date, "%Y-%m-%d"),
+    ) {
+        (Ok(s), Ok(e)) => (e - s).num_days().max(0) + 1,
+        _ => 1,
+    };
+    let visits_avg_per_day = if visits.total > 0 {
+        (visits.total + days_span / 2) / days_span
+    } else {
+        0
+    };
+    let item_sum = revenue.service_total.saturating_add(revenue.medicine_total);
+    let (service_pct, medicine_pct) = if item_sum > 0 {
+        let s = (revenue.service_total.saturating_mul(100)) / item_sum;
+        (s, 100 - s)
+    } else {
+        (0, 0)
+    };
+    let stock_alert_total = stock.low_stock_rows.len() + stock.expiring_rows.len();
+    let primary_export_type = if can_revenue {
+        "revenue"
+    } else if can_visits {
+        "visits"
+    } else {
+        "stock"
+    };
+
     let revenue_rows = revenue
         .rows
         .into_iter()
         .map(|row| RevenueRowView {
-            paid_date: row.paid_date,
+            paid_date: format_date_short_id(&row.paid_date),
             invoice_number: row.invoice_number,
             method_label: row.method_label,
             subtotal_label: format_rupiah(row.subtotal),
@@ -518,7 +644,9 @@ async fn reports_index(
         can_visits,
         can_revenue,
         can_stock,
+        primary_export_type,
         visits_total: visits.total,
+        visits_avg_per_day,
         visits_paid: visits.paid,
         visits_cancelled: visits.cancelled,
         visit_rows: visits.rows,
@@ -528,9 +656,13 @@ async fn reports_index(
         revenue_transfer_label: format_rupiah(revenue.transfer),
         revenue_service_label: format_rupiah(revenue.service_total),
         revenue_medicine_label: format_rupiah(revenue.medicine_total),
+        service_pct,
+        medicine_pct,
         revenue_rows,
+        daily_recap_rows,
         low_stock_rows: stock.low_stock_rows,
         expiring_rows: stock.expiring_rows,
+        stock_alert_total,
     }))
 }
 
@@ -556,5 +688,70 @@ mod tests {
         let (s, e) = parse_date_range(None, Some("")).expect("defaults should pass");
         assert_eq!(s, today);
         assert_eq!(e, today);
+    }
+
+    #[tokio::test]
+    async fn load_daily_recap_aggregates_visits_and_paid_revenue() {
+        let pool = crate::db::init_memory_pool()
+            .await
+            .expect("init memory pool");
+        let empty = load_daily_recap(&pool, "2026-12-01", "2026-12-31")
+            .await
+            .expect("empty recap should succeed");
+        assert!(empty.is_empty());
+
+        let now = "2026-12-22T09:00:00+07:00";
+        sqlx::query(
+            "INSERT INTO users (username, full_name, role, password_hash, is_active, created_at, updated_at)
+             VALUES ('admin_t', 'Admin Uji', 'ADMIN', 'hash', 1, ?1, ?1);",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert user");
+        sqlx::query(
+            "INSERT INTO patients (rm_number, full_name, birth_date, gender, created_at, updated_at)
+             VALUES ('RM-000001', 'Pasien Uji', '1990-01-01', 'L', ?1, ?1);",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert patient");
+        sqlx::query(
+            "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+             VALUES ('2026-12-22', 'A-001', 1, 'PAID', 'Demam', 1, ?1, ?1);",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert visit");
+        sqlx::query(
+            "INSERT INTO invoices (invoice_number, visit_id, subtotal, discount_amount, total_amount, paid_amount, change_amount, payment_method, status, cashier_id, paid_at, created_at)
+             VALUES ('INV-20261222-001', 1, 80000, 5000, 75000, 100000, 25000, 'CASH', 'PAID', 1, ?1, ?1);",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert invoice");
+        sqlx::query(
+            "INSERT INTO invoice_items (invoice_id, item_type, item_ref_id, item_name, qty, unit_price, line_total)
+             VALUES
+                (1, 'SERVICE', 1, 'Konsultasi', 1, 50000, 50000),
+                (1, 'MEDICINE', 1, 'Paracetamol', 10, 2000, 20000),
+                (1, 'MEDICINE', 2, 'Ambroxol', 10, 1000, 10000);",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert items");
+
+        let rows = load_daily_recap(&pool, "2026-12-01", "2026-12-31")
+            .await
+            .expect("recap query should succeed");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].date_display, "22 Des 2026");
+        assert_eq!(rows[0].visit_count, 1);
+        assert_eq!(rows[0].service_label, "Rp 50.000");
+        assert_eq!(rows[0].medicine_label, "Rp 30.000");
+        assert_eq!(rows[0].total_label, "Rp 75.000");
     }
 }

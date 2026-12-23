@@ -3,175 +3,244 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
-    <p class="page-subtitle">{{ rm_number }} &bull; {{ gender_label }} &bull; Lahir {{ birth_date }} &bull; Kunjungan {{ visit_date }}</p>
+    <h1 class="page-title">Ruang Dokter &mdash; Rekam Medis (SOAP) &amp; Resep</h1>
+    <p class="page-subtitle">Antrean <span class="mono text-brand">{{ queue_number }}</span> &middot; {{ vitals_meta_label }}</p>
   </div>
-  <div class="quick-actions">
-    <a class="btn btn-secondary" href="/letters/visit/{{ visit_id }}">Buat Surat (Sakit / Sehat / Rujukan)</a>
-    <a class="btn btn-secondary" href="/emr">Kembali ke Antrean Dokter</a>
-  </div>
+  <a class="btn btn-secondary" href="/letters/visit/{{ visit_id }}">
+    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+    <span>Buat Surat (Sakit / Sehat / Rujukan)</span>
+  </a>
 </div>
 
-<div class="emr-layout">
-  <div class="emr-main">
+<div class="split-8-4">
+  <div>
     {% match form_error %}
     {% when Some with (msg) %}
-    <div class="alert alert-danger" role="alert">{{ msg }}</div>
+    <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
     {% when None %}
     {% endmatch %}
 
     {% if revision_count > 0 %}
-    <div class="alert alert-info" role="status">
+    <div class="alert alert-info mb-3" role="status">
       Catatan sebelumnya tersimpan ({{ revision_count }} revisi). Menyimpan lagi akan menambahkan revisi baru tanpa menghapus riwayat lama.
     </div>
     {% endif %}
 
-    <form method="post" action="/emr/{{ visit_id }}">
+    <form method="post" action="/emr/{{ visit_id }}" class="card form-stack">
       <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
 
-      <section class="card">
-        <h2 class="card-title">Catatan Pemeriksaan (SOAP)</h2>
-        <div class="form-group">
-          <label for="subjective">Keluhan &amp; Anamnesis (S — Subjektif)</label>
-          <textarea id="subjective" name="subjective" placeholder="Keluhan utama, lama gejala, riwayat penyakit terkait">{{ subjective }}</textarea>
-        </div>
-        <div class="form-group">
-          <label for="objective">Temuan Pemeriksaan Fisik (O — Objektif)</label>
-          <textarea id="objective" name="objective" placeholder="Hasil pemeriksaan fisik dan kondisi umum pasien">{{ objective }}</textarea>
-        </div>
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="assessment">Diagnosis (A — Asesmen)</label>
-            <input id="assessment" name="assessment" type="text" value="{{ assessment }}" placeholder="Contoh: Demam akut / ISPA ringan" required>
-          </div>
-          <div class="form-group">
-            <label for="icd10_code">Kode ICD-10 (Opsional)</label>
-            <input id="icd10_code" name="icd10_code" type="text" value="{{ icd10_code }}" placeholder="Contoh: J06.9">
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="plan">Rencana Terapi &amp; Edukasi (P — Plan)</label>
-          <textarea id="plan" name="plan" placeholder="Saran istirahat, kontrol ulang, instruksi minum obat">{{ plan }}</textarea>
-        </div>
-      </section>
+      <div class="card-head" style="margin-bottom:0;">
+        <h2 class="card-title">Catatan Klinis SOAP</h2>
+      </div>
 
-      <section class="card">
-        <h2 class="card-title">Tindakan &amp; Jasa Medis</h2>
-        {% if tariffs.is_empty() %}
-        <p class="text-muted">Belum ada daftar tarif tindakan aktif.</p>
-        {% else %}
-        <div class="check-list">
-          {% for t in tariffs %}
-          <label class="check-item" for="tariff_{{ t.id }}">
-            <input id="tariff_{{ t.id }}" type="checkbox" name="service_tariff_id" value="{{ t.id }}"{% if t.selected %} checked{% endif %}>
-            <span>
-              <strong>{{ t.name }}</strong><br>
-              <span class="text-muted">{{ t.price_label }}</span>
-            </span>
-          </label>
+      <div class="form-group">
+        <label for="subjective">S &mdash; Subjektif (Keluhan Pasien)</label>
+        <textarea id="subjective" name="subjective" rows="2" placeholder="Keluhan utama, lama gejala, riwayat penyakit terkait">{{ subjective }}</textarea>
+      </div>
+      <div class="form-group">
+        <label for="objective">O &mdash; Objektif (Hasil Pemeriksaan Fisik)</label>
+        <textarea id="objective" name="objective" rows="2" placeholder="Hasil pemeriksaan fisik dan kondisi umum pasien">{{ objective }}</textarea>
+      </div>
+      <div class="form-grid-a">
+        <div class="form-group">
+          <label for="assessment">A &mdash; Asesmen / Diagnosa Kerja *</label>
+          <input id="assessment" name="assessment" type="text" value="{{ assessment }}" placeholder="Contoh: Faringitis Akut (ISPA)" required>
+        </div>
+        <div class="form-group">
+          <label for="icd10_code">Kode ICD-10 (Opsional)</label>
+          <input id="icd10_code" name="icd10_code" type="text" class="mono" value="{{ icd10_code }}" placeholder="Contoh: J02.9">
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="plan">P &mdash; Plan / Edukasi Pasien</label>
+        <textarea id="plan" name="plan" rows="2" placeholder="Saran istirahat, kontrol ulang, instruksi minum obat">{{ plan }}</textarea>
+      </div>
+
+      <div class="card-section form-stack">
+        <div class="toolbar">
+          <div>
+            <h3 class="card-title-sm">Tindakan &amp; Jasa Medis</h3>
+            <p class="cell-sub m-0">Tentukan nama tindakan/jasa dan tarif secara langsung sesuai pemeriksaan</p>
+          </div>
+          <button type="button" class="btn btn-outline-brand" data-add-service-row>
+            <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Tambah Tindakan / Jasa</span>
+          </button>
+        </div>
+
+        <datalist id="service-presets">
+          {% for tp in tariff_presets %}
+          <option value="{{ tp.name }}"></option>
+          {% endfor %}
+        </datalist>
+
+        <div id="service-rows" class="row-list" data-preset-prices='{{ preset_prices_json }}'>
+          {% for svc in service_rows %}
+          <div class="service-row">
+            <input type="text" list="service-presets" name="custom_service_name" data-service-name value="{{ svc.name }}" placeholder="Nama tindakan atau jasa medis..." aria-label="Nama Tindakan atau Jasa Medis">
+            <div class="price-wrap">
+              <span class="mono text-muted" style="margin-right:6px;">Rp</span>
+              <input type="number" min="0" step="1000" name="custom_service_price" data-service-price value="{{ svc.price }}" aria-label="Tarif Tindakan (Rp)">
+            </div>
+            <button type="button" class="btn btn-icon-danger" data-remove-service-row aria-label="Hapus baris tindakan">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+            </button>
+          </div>
           {% endfor %}
         </div>
-        {% endif %}
-      </section>
 
-      <section class="card">
+        <div class="subtotal-bar">
+          <span class="label-sm">Subtotal Tindakan &amp; Jasa Medis</span>
+          <strong id="service-subtotal" class="mono text-brand" aria-live="polite">{{ service_subtotal_label }}</strong>
+        </div>
+
+        <template id="service-row-tpl">
+          <div class="service-row">
+            <input type="text" list="service-presets" name="custom_service_name" data-service-name value="" placeholder="Nama tindakan atau jasa medis..." aria-label="Nama Tindakan atau Jasa Medis">
+            <div class="price-wrap">
+              <span class="mono text-muted" style="margin-right:6px;">Rp</span>
+              <input type="number" min="0" step="1000" name="custom_service_price" data-service-price value="0" aria-label="Tarif Tindakan (Rp)">
+            </div>
+            <button type="button" class="btn btn-icon-danger" data-remove-service-row aria-label="Hapus baris tindakan">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <div class="card-section form-stack">
         <div class="toolbar">
-          <h2 class="card-title">Resep Obat</h2>
+          <h3 class="card-title-sm">Resep Obat (Stok Terkini)</h3>
           <button
             type="button"
-            class="btn btn-secondary"
+            class="btn btn-outline-brand"
             hx-get="/emr/rx-row"
             hx-target="#rx-rows"
             hx-swap="beforeend"
-          >+ Tambah Obat</button>
+          >
+            <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Tambah Baris Obat</span>
+          </button>
         </div>
 
-        <div id="rx-rows">
+        <div id="rx-rows" class="row-list">
           {% for rx in rx_items %}
           <div class="rx-row">
             <div class="form-group">
-              <label for="rx_medicine_{{ loop.index }}">Obat</label>
+              <label for="rx_medicine_{{ loop.index }}" class="sr-only">Pilih Obat</label>
               <select id="rx_medicine_{{ loop.index }}" name="medicine_id">
-                <option value="">— Pilih Obat —</option>
+                <option value="">&mdash; Pilih Obat &mdash;</option>
                 {% for m in medicines %}
-                <option value="{{ m.id }}"{% if m.id == rx.medicine_id %} selected{% endif %}>{{ m.name }} — Sisa: {{ m.active_stock }} {{ m.unit }} ({{ m.price_label }})</option>
+                <option value="{{ m.id }}"{% if m.id == rx.medicine_id %} selected{% endif %}>{{ m.name }} &mdash; Sisa: {{ m.active_stock }} {{ m.unit }} ({{ m.price_label }})</option>
                 {% endfor %}
               </select>
             </div>
             <div class="form-group">
-              <label for="rx_qty_{{ loop.index }}">Jumlah</label>
-              <input id="rx_qty_{{ loop.index }}" type="number" min="1" name="rx_qty" value="{{ rx.qty }}">
+              <label for="rx_qty_{{ loop.index }}" class="sr-only">Jumlah</label>
+              <input id="rx_qty_{{ loop.index }}" type="number" min="1" name="rx_qty" class="mono" value="{{ rx.qty }}" placeholder="Jumlah">
             </div>
             <div class="form-group">
-              <label for="rx_dosage_{{ loop.index }}">Aturan Pakai</label>
+              <label for="rx_dosage_{{ loop.index }}" class="sr-only">Aturan Pakai</label>
               <input id="rx_dosage_{{ loop.index }}" type="text" name="rx_dosage" value="{{ rx.dosage_instruction }}" placeholder="3x1 sesudah makan">
             </div>
-            <button type="button" class="btn btn-secondary" data-remove-row>Hapus</button>
+            <button type="button" class="btn btn-icon-danger" data-remove-row aria-label="Hapus baris obat">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+            </button>
           </div>
           {% endfor %}
         </div>
 
         {% if medicines.is_empty() %}
-        <p class="form-hint">Daftar obat farmasi masih kosong. Anda tetap dapat menyimpan pemeriksaan tanpa resep.</p>
-        {% else %}
-        <p class="form-hint">Klik &ldquo;+ Tambah Obat&rdquo; untuk menambahkan baris resep. Kosongkan jika tidak ada resep obat.</p>
+        <p class="form-hint m-0">Daftar obat farmasi masih kosong. Anda tetap dapat menyimpan pemeriksaan tanpa resep.</p>
         {% endif %}
-      </section>
+      </div>
 
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary">Simpan Pemeriksaan &amp; Resep</button>
+      <div class="form-actions form-actions-between">
         <a class="btn btn-secondary" href="/emr">Kembali</a>
+        <button type="submit" class="btn btn-primary">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>Simpan Pemeriksaan &amp; Kirim Resep</span>
+        </button>
       </div>
     </form>
   </div>
 
-  <aside class="emr-sidebar" aria-label="Ringkasan keselamatan dan riwayat pasien">
+  <aside class="sticky-aside" aria-label="Ringkasan keselamatan dan riwayat pasien">
     {% if has_allergies %}
     <div class="allergy-banner" role="alert">
-      PERINGATAN ALERGI: {{ allergies }}
+      <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <div>
+        <p class="allergy-banner-title">Peringatan Alergi Obat</p>
+        <span>Pasien memiliki alergi terhadap: <strong>{{ allergies }}</strong>. Hindari obat pemicu alergi.</span>
+      </div>
     </div>
     {% else %}
-    <section class="card">
-      <h2 class="card-title">Status Alergi</h2>
-      <p class="text-muted">Tidak ada alergi yang tercatat untuk pasien ini.</p>
+    <section class="card card-compact">
+      <h2 class="card-title-sm">Status Alergi</h2>
+      <p class="text-muted m-0 mt-2">Tidak ada alergi yang tercatat untuk pasien ini.</p>
     </section>
     {% endif %}
 
-    <section class="card">
-      <h2 class="card-title">Keluhan &amp; Tanda Vital</h2>
-      <p><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+    <section class="card card-compact">
+      <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
+        <div>
+          <h2 class="card-title-sm">{{ patient_name }} {{ gender_age }}</h2>
+          <p class="cell-sub mono m-0">{{ rm_number }} &middot; Gol. Darah: {{ blood_type_label }}</p>
+        </div>
+      </div>
+
       {% match vitals_summary %}
       {% when Some with (v) %}
-      <dl class="vitals-list">
-        <div class="summary-row"><dt class="text-muted">Tekanan Darah</dt><dd><strong>{{ v.bp }}</strong></dd></div>
-        <div class="summary-row"><dt class="text-muted">Denyut Nadi</dt><dd><strong>{{ v.heart_rate }}</strong></dd></div>
-        <div class="summary-row"><dt class="text-muted">Suhu Tubuh</dt><dd><strong>{{ v.temperature }}</strong></dd></div>
-        <div class="summary-row"><dt class="text-muted">Laju Napas</dt><dd><strong>{{ v.resp_rate }}</strong></dd></div>
-        <div class="summary-row"><dt class="text-muted">SpO2</dt><dd><strong>{{ v.spo2 }}</strong></dd></div>
-        <div class="summary-row"><dt class="text-muted">BB / TB</dt><dd><strong>{{ v.weight_height }}</strong></dd></div>
-      </dl>
+      <div class="vitals-grid-2">
+        <div class="vital-tile">
+          <p class="vital-tile-label">Tekanan Darah</p>
+          <p class="vital-tile-val">{{ v.bp }}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">Suhu Tubuh</p>
+          <p class="vital-tile-val{% if v.temp_is_fever %} is-fever{% endif %}">{{ v.temperature }}{% if v.temp_is_fever %} <span class="badge badge-danger" style="margin-left:4px;">Demam</span>{% endif %}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">Nadi / Napas</p>
+          <p class="vital-tile-val">{{ v.hr_rr }}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">BB / TB</p>
+          <p class="vital-tile-val">{{ v.weight_height }}</p>
+        </div>
+      </div>
+      {% if v.spo2 != "-" %}
+      <p class="cell-sub mono m-0 mt-2"><strong>SpO2:</strong> {{ v.spo2 }}</p>
+      {% endif %}
+      {% if !chief_complaint.is_empty() %}
+      <p class="cell-sub m-0 mt-3"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+      {% endif %}
       {% if !v.notes.is_empty() %}
-      <p class="text-muted"><strong>Catatan asisten:</strong> {{ v.notes }}</p>
+      <p class="cell-sub m-0 mt-2"><strong>Catatan asisten:</strong> {{ v.notes }}</p>
       {% endif %}
       {% when None %}
-      <p class="text-muted">Belum ada data tanda vital yang dicatat pada kunjungan ini.</p>
+      <p class="text-muted m-0">Belum ada data tanda vital yang dicatat pada kunjungan ini.</p>
+      {% if !chief_complaint.is_empty() %}
+      <p class="cell-sub m-0 mt-2"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+      {% endif %}
       {% endmatch %}
     </section>
 
-    <section class="card">
-      <h2 class="card-title">Riwayat Kunjungan Sebelumnya</h2>
+    <section class="card card-compact">
+      <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
+        <h2 class="card-title-sm">Riwayat Kunjungan Sebelumnya</h2>
+      </div>
       {% if history.is_empty() %}
-      <p class="text-muted">Belum ada riwayat pemeriksaan sebelumnya.</p>
+      <p class="text-muted m-0">Belum ada riwayat pemeriksaan sebelumnya.</p>
       {% else %}
       {% for h in history %}
-      <div class="card">
-        <div class="summary-row">
-          <strong>{{ h.visit_date }}</strong>
-          <span class="badge badge-neutral">Revisi #{{ h.revision_no }}</span>
+      <div class="history-item">
+        <div class="summary-row" style="padding:0;">
+          <span class="mono label-sm">{{ h.visit_date }}</span>
+          <strong class="label-sm" style="color:var(--tx);">{{ h.assessment }}</strong>
         </div>
-        <p><strong>Diagnosis:</strong> {{ h.assessment }}</p>
         {% if !h.plan.is_empty() %}
-        <p class="text-muted"><strong>Terapi:</strong> {{ h.plan }}</p>
+        <p class="cell-sub m-0 mt-2">Terapi: {{ h.plan }}</p>
         {% endif %}
       </div>
       {% endfor %}

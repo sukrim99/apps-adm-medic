@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use axum::Router;
 use sqlx::SqlitePool;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -34,6 +36,19 @@ pub struct FlashMessage {
     pub text: String,
 }
 
+static LAN_DISPLAY: OnceLock<String> = OnceLock::new();
+
+pub fn set_lan_address(addr: String) {
+    let _ = LAN_DISPLAY.set(addr);
+}
+
+pub fn lan_address_display() -> String {
+    LAN_DISPLAY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string())
+}
+
 #[derive(Clone)]
 pub struct ShellContext {
     pub clinic_name: String,
@@ -43,6 +58,7 @@ pub struct ShellContext {
     pub role_label: &'static str,
     pub csrf_token: String,
     pub active_nav: &'static str,
+    pub lan_address: String,
 }
 
 impl ShellContext {
@@ -55,6 +71,7 @@ impl ShellContext {
             role_label: user.role.display_id(),
             csrf_token: user.csrf_token.clone(),
             active_nav,
+            lan_address: lan_address_display(),
         }
     }
 }

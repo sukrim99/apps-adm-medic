@@ -503,9 +503,8 @@ async fn rbac_csrf_header_and_not_found_enforced() {
     let (doctor_cookie, doctor_csrf) = login(&app, "dokter").await;
     let visit_id = seed_visit(&pool, admin_id).await;
 
-    // Non-Doctor roles get 403 on GET and POST /letters/visit/{id}
+    // Receptionist and Assistant get 403 on GET and POST /letters/visit/{id}
     for (cookie, csrf) in [
-        (&admin_cookie, &admin_csrf),
         (&resep_cookie, &resep_csrf),
         (&asisten_cookie, &asisten_csrf),
     ] {
@@ -527,6 +526,25 @@ async fn rbac_csrf_header_and_not_found_enforced() {
             StatusCode::FORBIDDEN
         );
     }
+
+    // Admin now also has full access to issue medical letters
+    assert_eq!(
+        get_page(&app, &format!("/letters/visit/{visit_id}"), &admin_cookie)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_form(
+            &app,
+            &format!("/letters/visit/{visit_id}"),
+            &admin_cookie,
+            format!("_csrf={admin_csrf}&letter_type=HEALTH_CERT&purpose=Administrasi"),
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
 
     // Missing CSRF -> 403
     assert_eq!(

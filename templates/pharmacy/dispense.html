@@ -3,81 +3,132 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">{{ patient_name }} <span class="badge badge-brand">{{ queue_number }}</span></h1>
-    <p class="page-subtitle">{{ rm_number }} &bull; Status resep: <span class="badge badge-info">{{ prescription_status }}</span></p>
+    <h1 class="page-title">Farmasi &amp; Stok Obat (FEFO)</h1>
+    <p class="page-subtitle">Serahkan obat resep dengan pemotongan batch kedaluwarsa terdekat secara otomatis.</p>
   </div>
   <div class="quick-actions">
-    <a class="btn btn-secondary" href="/pharmacy/dispense">Kembali ke Antrean Resep</a>
-    <a class="btn btn-secondary" href="/pharmacy">Master &amp; Stok Obat</a>
+    <a class="btn btn-secondary" href="/pharmacy/dispense">Antrean Resep</a>
+    <a class="btn btn-secondary" href="/pharmacy?tab=stok">Master &amp; Stok Obat</a>
   </div>
 </div>
 
-{% if has_allergies %}
-<div class="allergy-banner" role="alert">
-  PERINGATAN ALERGI PASIEN: {{ allergies }}
-</div>
-{% endif %}
-
-{% match form_error %}
-{% when Some with (msg) %}
-<div class="alert alert-danger" role="alert">{{ msg }}</div>
-{% when None %}
-{% endmatch %}
-
-{% if has_shortage %}
-<div class="alert alert-danger" role="alert">
-  Stok obat aktif belum mencukupi untuk satu atau beberapa item resep di bawah ini. Silakan tambah stok batch terlebih dahulu sebelum menyerahkan obat.
-</div>
-{% endif %}
-
-<section class="card">
-  <h2 class="card-title">Rincian Resep &amp; Rencana Pengambilan Batch (FEFO)</h2>
-  {% if items.is_empty() %}
-  <div class="empty-state">
-    <p class="empty-state-title">Tidak ada item obat pada resep ini</p>
-    <p class="page-subtitle">Periksa kembali catatan dokter apabila pasien seharusnya menerima obat.</p>
-  </div>
-  {% else %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th scope="col">Nama Obat</th>
-          <th scope="col">Jumlah</th>
-          <th scope="col">Aturan Pakai</th>
-          <th scope="col">Stok Aktif</th>
-          <th scope="col">Rencana Batch (FEFO)</th>
-          <th scope="col">Status Stok</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in items %}
-        <tr>
-          <td><strong>{{ item.medicine_name }}</strong></td>
-          <td>{{ item.qty }} {{ item.unit }}</td>
-          <td>{{ item.dosage_instruction }}</td>
-          <td>{{ item.available_stock }} {{ item.unit }}</td>
-          <td>{{ item.batch_plan }}</td>
-          <td>
-            {% if item.is_short %}
-            <span class="badge badge-danger">Stok Kurang</span>
-            {% else %}
-            <span class="badge badge-success">Cukup</span>
+<section class="split-5-7">
+  <div class="table-card">
+    <div class="table-card-head">
+      <h2 class="card-title-sm">Menunggu Penyerahan Obat</h2>
+    </div>
+    {% if items.is_empty() %}
+    <div class="empty-state">
+      <p class="empty-state-title">Tidak ada antrean resep aktif</p>
+    </div>
+    {% else %}
+    <div class="rx-queue-list">
+      {% for item in items %}
+      <a href="/pharmacy/dispense/{{ item.visit_id }}" class="rx-queue-item{% if item.is_selected %} is-selected{% endif %}">
+        <div>
+          <div class="flex-wrap-gap">
+            <span class="mono" style="font-weight:700;color:var(--pt);">{{ item.queue_number }}</span>
+            <span class="cell-title">{{ item.patient_name }}</span>
+            {% if item.has_allergies %}
+            <span class="badge badge-danger">Alergi</span>
             {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+          </div>
+          <p class="cell-sub mono m-0">{{ item.rm_number }} &middot; {{ item.item_count }} item obat &middot; {{ item.created_time }}</p>
+        </div>
+        <span class="badge badge-warning">Siap Diserahkan</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
   </div>
-  {% endif %}
 
-  {% if can_dispense %}
-  <form method="post" action="/pharmacy/dispense/{{ visit_id }}" class="form-actions">
-    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <button type="submit" class="btn btn-primary"{% if has_shortage %} disabled aria-disabled="true"{% endif %}>Serahkan Obat</button>
-    <a class="btn btn-secondary" href="/pharmacy/dispense">Batal</a>
-  </form>
-  {% endif %}
+  <div class="card">
+    {% if has_allergies %}
+    <div class="allergy-banner mb-3" role="alert">
+      <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <div>
+        <p class="allergy-banner-title">PERINGATAN ALERGI PASIEN</p>
+        <span>{{ allergies }}</span>
+      </div>
+    </div>
+    {% endif %}
+
+    {% match form_error %}
+    {% when Some with (msg) %}
+    <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
+    {% when None %}
+    {% endmatch %}
+
+    {% if has_shortage %}
+    <div class="alert alert-danger mb-3" role="alert">
+      Stok obat aktif belum mencukupi untuk satu atau beberapa item resep di bawah ini. Silakan tambah stok batch terlebih dahulu sebelum menyerahkan obat.
+    </div>
+    {% endif %}
+
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">Detail Resep &mdash; {{ patient_name }} ({{ queue_number }})</h2>
+        <p class="page-subtitle">{{ rm_number }} &middot; Diresepkan oleh {{ doctor_name }} &middot; Diagnosa: {{ diagnosis }}</p>
+      </div>
+      <span class="badge badge-info">{{ prescription_status }}</span>
+    </div>
+
+    {% if rx_items.is_empty() %}
+    <div class="empty-state">
+      <p class="empty-state-title">Tidak ada item obat pada resep ini</p>
+      <p class="page-subtitle">Periksa kembali catatan dokter apabila pasien seharusnya menerima obat.</p>
+    </div>
+    {% else %}
+    <div class="table-card mb-3">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Nama Obat</th>
+              <th scope="col">Jumlah &amp; Aturan</th>
+              <th scope="col">Batch FEFO Terpotong</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for it in rx_items %}
+            <tr>
+              <td>
+                <div class="cell-title">{{ it.medicine_name }}</div>
+                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}</div>
+              </td>
+              <td>
+                <div class="mono" style="font-weight:600;">{{ it.qty }} {{ it.unit }}</div>
+                <div class="cell-sub">{{ it.dosage_instruction }}</div>
+              </td>
+              <td>
+                {% if it.is_short %}
+                <span class="badge badge-danger">Stok aktif kurang</span>
+                {% else %}
+                <span class="batch-pill">{{ it.batch_plan }}</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="toolbar">
+      <p class="text-muted m-0">Pemotongan stok tercatat otomatis ke kartu stok dalam sekali simpan.</p>
+      {% if can_dispense %}
+      <form method="post" action="/pharmacy/dispense/{{ visit_id }}" class="inline-form">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <button type="submit" class="btn btn-primary"{% if has_shortage %} disabled aria-disabled="true"{% endif %}>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>Serahkan Obat</span>
+        </button>
+      </form>
+      {% else %}
+      <a class="btn btn-secondary" href="/pharmacy/dispense">Kembali</a>
+      {% endif %}
+    </div>
+  </div>
 </section>
 {% endblock %}

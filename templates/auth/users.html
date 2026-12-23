@@ -4,27 +4,44 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Kelola Akun Staf</h1>
-    <p class="page-subtitle">Tambah akun baru dan atur status aktif staf klinik.</p>
+    <p class="page-subtitle">Tambah akun pengguna baru dan atur status aktif staf klinik.</p>
   </div>
+  <button type="button" class="btn btn-primary" data-toggle-panel="#add-user-panel" aria-expanded="{% match form_error %}{% when Some with (_) %}true{% when None %}false{% endmatch %}" aria-controls="add-user-panel">
+    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+    <span>Tambah Akun</span>
+  </button>
 </div>
 
-<section class="card">
-  <h2 class="card-title">Tambah Staf Baru</h2>
+<nav class="admin-subnav" aria-label="Menu Pengaturan Admin">
+  <a class="subnav-link" href="/admin/settings">Profil Klinik</a>
+  <a class="subnav-link is-active" href="/admin/users" aria-current="page">Kelola Staf</a>
+  {% if shell.role.can_manage_backup() %}
+  <a class="subnav-link" href="/admin/backup">Backup Data</a>
+  {% endif %}
+</nav>
+
+<section id="add-user-panel" class="card card-accent"{% match form_error %}{% when Some with (_) %}{% when None %} hidden{% endmatch %}>
+  <div class="card-head">
+    <h2 class="card-title">Tambah Akun Staf Baru</h2>
+    <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#add-user-panel" aria-label="Tutup form tambah akun">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
   {% match form_error %}
   {% when Some with (msg) %}
-  <div class="alert alert-danger" role="alert">{{ msg }}</div>
+  <div class="alert alert-danger mb-3" role="alert">{{ msg }}</div>
   {% when None %}
   {% endmatch %}
-  <form method="post" action="/admin/users">
+  <form method="post" action="/admin/users" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
     <div class="form-grid">
       <div class="form-group">
         <label for="full_name">Nama Lengkap</label>
-        <input id="full_name" name="full_name" type="text" required value="{{ form_full_name }}" placeholder="Nama staf">
+        <input id="full_name" name="full_name" type="text" required value="{{ form_full_name }}" placeholder="Nama lengkap staf">
       </div>
       <div class="form-group">
         <label for="username">Nama Pengguna</label>
-        <input id="username" name="username" type="text" required minlength="3" value="{{ form_username }}" placeholder="mis. siti_apt">
+        <input id="username" name="username" type="text" required minlength="3" class="mono" value="{{ form_username }}" placeholder="mis. siti_apt">
       </div>
       <div class="form-group">
         <label for="role">Peran / Tugas</label>
@@ -37,16 +54,21 @@
       </div>
       <div class="form-group">
         <label for="password">Kata Sandi Sementara</label>
-        <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
-        <span class="form-hint">Minimal 8 karakter.</span>
+        <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="user_pw_hint">
+        <span id="user_pw_hint" class="form-hint">Minimal 8 karakter.</span>
       </div>
     </div>
-    <button type="submit" class="btn btn-primary">Simpan Akun Staf</button>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary">Simpan Akun Staf</button>
+    </div>
   </form>
 </section>
 
-<section class="card">
-  <h2 class="card-title">Daftar Akun Staf</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Daftar Akun Staf</h2>
+    <span class="label-sm">{{ users.len() }} akun</span>
+  </div>
   <div class="table-wrap">
     <table class="data-table">
       <thead>
@@ -55,15 +77,15 @@
           <th scope="col">Nama Pengguna</th>
           <th scope="col">Peran</th>
           <th scope="col">Status</th>
-          <th scope="col">Aksi</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
       <tbody>
         {% for u in users %}
         <tr>
-          <td>{{ u.full_name }}</td>
-          <td><code>{{ u.username }}</code></td>
-          <td><span class="badge badge-brand">{{ u.role_label }}</span></td>
+          <td><span class="cell-title">{{ u.full_name }}</span></td>
+          <td><span class="batch-pill">{{ u.username }}</span></td>
+          <td><span class="badge {{ u.role_badge_class }}">{{ u.role_label }}</span></td>
           <td>
             {% if u.is_active %}
             <span class="badge badge-success">Aktif</span>
@@ -71,16 +93,16 @@
             <span class="badge badge-neutral">Nonaktif</span>
             {% endif %}
           </td>
-          <td>
+          <td class="text-right">
             {% if u.is_self %}
             <span class="form-hint">Akun Anda</span>
             {% else %}
             <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form">
               <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
               {% if u.is_active %}
-              <button type="submit" class="btn btn-secondary">Nonaktifkan</button>
+              <button type="submit" class="btn btn-secondary btn-sm" aria-label="Nonaktifkan akun {{ u.full_name }}">Nonaktifkan</button>
               {% else %}
-              <button type="submit" class="btn btn-primary">Aktifkan</button>
+              <button type="submit" class="btn btn-primary btn-sm" aria-label="Aktifkan akun {{ u.full_name }}">Aktifkan</button>
               {% endif %}
             </form>
             {% endif %}

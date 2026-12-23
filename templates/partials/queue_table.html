@@ -1,34 +1,78 @@
-<section class="stats-grid" aria-label="Ringkasan antrean">
-  <div class="stat-card stat-brand">
-    <div class="stat-label">Total Pasien Hari Ini</div>
-    <div class="stat-value">{{ stats_total }}</div>
-  </div>
-  <div class="stat-card stat-info">
-    <div class="stat-label">Menunggu Asisten</div>
-    <div class="stat-value">{{ stats_waiting_assistant }}</div>
-  </div>
-  <div class="stat-card stat-warning">
-    <div class="stat-label">Menunggu Dokter</div>
-    <div class="stat-value">{{ stats_waiting_doctor }}</div>
-  </div>
-  <div class="stat-card stat-success">
-    <div class="stat-label">Menunggu Obat / Kasir</div>
-    <div class="stat-value">{{ stats_waiting_pharmacy_cashier }}</div>
-  </div>
+<section class="stats-grid" aria-label="Ringkasan Antrean Hari Ini">
+  <article class="stat-card">
+    <div class="stat-head">
+      <h2 class="stat-label m-0">Total Pasien Hari Ini</h2>
+      <svg class="ico-lg ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </div>
+    <div>
+      <div class="stat-value">{{ stats_total }}</div>
+      <p class="stat-sub">{{ stats_active }} pasien masih aktif diproses</p>
+    </div>
+  </article>
+
+  <article class="stat-card">
+    <div class="stat-head">
+      <h2 class="stat-label m-0">Menunggu Asisten</h2>
+      <svg class="ico-lg ico-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+    </div>
+    <div>
+      <div class="stat-value">{{ stats_waiting_assistant }}</div>
+      <p class="stat-sub">Perlu cek tensi &amp; vital</p>
+    </div>
+  </article>
+
+  <article class="stat-card">
+    <div class="stat-head">
+      <h2 class="stat-label m-0">Menunggu Dokter</h2>
+      <svg class="ico-lg ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
+    </div>
+    <div>
+      <div class="stat-value">{{ stats_waiting_doctor }}</div>
+      <p class="stat-sub">Tanda vital sudah lengkap</p>
+    </div>
+  </article>
+
+  <article class="stat-card">
+    <div class="stat-head">
+      <h2 class="stat-label m-0">Menunggu Obat / Kasir</h2>
+      <svg class="ico-lg ico-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>
+    </div>
+    <div>
+      <div class="stat-value">{{ stats_waiting_pharmacy_cashier }}</div>
+      <p class="stat-sub">{{ stats_waiting_pharmacy }} ambil obat &middot; {{ stats_waiting_cashier }} siap bayar</p>
+    </div>
+  </article>
 </section>
 
-<section class="card">
-  <div class="toolbar">
-    <h2 class="card-title" style="margin: 0;">Papan Antrean</h2>
-    <span class="text-muted">Memperbarui otomatis tiap 15 detik</span>
+<section class="table-card" aria-label="Papan Antrean Hari Ini">
+  <div class="table-toolbar">
+    <div class="filter-tabs" role="group" aria-label="Filter Status Antrean">
+      <button type="button" class="filter-tab is-active" data-queue-filter="ALL" aria-pressed="true">Semua ({{ count_all }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="REGISTERED" aria-pressed="false">Baru Daftar ({{ stats_waiting_assistant }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="VITALS_DONE" aria-pressed="false">Siap Periksa ({{ stats_waiting_doctor }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="EXAMINED" aria-pressed="false">Ambil Obat ({{ stats_waiting_pharmacy }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="DISPENSED" aria-pressed="false">Siap Bayar ({{ stats_waiting_cashier }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="PAID" aria-pressed="false">Selesai ({{ stats_paid }})</button>
+    </div>
+
+    <div class="search-row" style="flex:0 1 320px;">
+      <div class="search-wrap" style="min-width:190px;">
+        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <label for="queue-search" class="sr-only">Cari antrean</label>
+        <input id="queue-search" type="search" data-queue-search data-search-focus placeholder="Cari Nama / No. RM / Antrean...">
+      </div>
+      <button type="button" class="btn btn-secondary btn-icon" hx-get="/queue/partial" hx-target="#queue-board" hx-swap="innerHTML" aria-label="Muat ulang antrean" title="Pembaruan otomatis aktif setiap 15 detik">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+      </button>
+    </div>
   </div>
 
   {% if items.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Belum ada pasien dalam antrean hari ini</p>
-    <p class="page-subtitle">Silakan cari pasien lama atau daftarkan pasien baru untuk memulai antrean.</p>
+    <p class="page-subtitle">Daftarkan kunjungan baru atau cari pasien lama untuk memulai antrean.</p>
     {% if can_register_patient %}
-    <div style="margin-top: 14px;">
+    <div class="mt-3">
       <a class="btn btn-primary" href="/patients">+ Daftarkan Pasien ke Antrean</a>
     </div>
     {% endif %}
@@ -38,27 +82,36 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th scope="col">No. Antrean</th>
-          <th scope="col">No. RM</th>
-          <th scope="col">Nama Pasien</th>
+          <th scope="col">Antrean</th>
+          <th scope="col">Pasien &amp; No. RM</th>
+          <th scope="col">Keluhan Awal</th>
           <th scope="col">Status</th>
-          <th scope="col">Aksi</th>
+          <th scope="col" class="col-tablet-hide">Jam Daftar</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
       <tbody>
         {% for item in items %}
-        <tr>
-          <td><strong>{{ item.queue_number }}</strong></td>
-          <td><code>{{ item.rm_number }}</code></td>
+        <tr class="queue-row" data-status="{{ item.status_code }}" data-search="{{ item.search_haystack }}">
+          <td><span class="mono text-brand" style="font-weight:700;">{{ item.queue_number }}</span></td>
           <td>
-            <a href="/patients/{{ item.patient_id }}"><strong>{{ item.patient_name }}</strong></a>
-            {% if item.has_allergies %}
-            <span class="badge badge-danger" style="margin-left: 6px;">Alergi</span>
-            {% endif %}
+            <div class="flex-wrap-gap">
+              <a href="/patients/{{ item.patient_id }}" class="cell-title">{{ item.patient_name }}</a>
+              <span class="text-muted">{{ item.gender_age }}</span>
+              {% if item.has_allergies %}
+              <span class="badge badge-danger">
+                <svg class="ico-sm" style="width:13px;height:13px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+                <span>Alergi: {{ item.allergies }}</span>
+              </span>
+              {% endif %}
+            </div>
+            <div class="cell-sub mono">{{ item.meta_summary }}</div>
           </td>
+          <td class="text-muted">{% if item.chief_complaint.is_empty() %}-{% else %}{{ item.chief_complaint }}{% endif %}</td>
           <td><span class="badge {{ item.badge_class }}">{{ item.status_label }}</span></td>
-          <td>
-            <div class="quick-actions">
+          <td class="mono text-muted col-tablet-hide">{{ item.registered_time }}</td>
+          <td class="text-right">
+            <div class="quick-actions" style="justify-content:flex-end;">
               {% if item.can_vitals %}
               <a class="btn btn-primary" href="/vitals/{{ item.visit_id }}">Cek Tensi &amp; Vital</a>
               {% endif %}
@@ -69,24 +122,36 @@
               <a class="btn btn-primary" href="/pharmacy/dispense/{{ item.visit_id }}">Serahkan Obat</a>
               {% endif %}
               {% if item.can_pay %}
-              <a class="btn btn-primary" href="/billing/{{ item.visit_id }}">Bayar Kasir</a>
+              <a class="btn btn-primary" href="/billing/{{ item.visit_id }}">Bayar &amp; Cetak Struk</a>
               {% endif %}
               {% if item.can_receipt %}
               <a class="btn btn-secondary" href="/billing/{{ item.visit_id }}/receipt">Cetak Struk</a>
               {% endif %}
               {% if item.can_cancel %}
-              <form method="post" action="/visits/{{ item.visit_id }}/cancel" class="inline-form">
+              <form method="post" action="/visits/{{ item.visit_id }}/cancel" class="inline-form" data-confirm="Batalkan antrean pasien {{ item.patient_name }}?">
                 <input type="hidden" name="_csrf" value="{{ csrf_token }}">
                 <input type="hidden" name="reason" value="Dibatalkan dari papan antrean">
-                <button type="submit" class="btn btn-secondary">Batal</button>
+                <button type="submit" class="btn btn-secondary" aria-label="Batalkan antrean {{ item.patient_name }}">Batal</button>
               </form>
               {% endif %}
             </div>
           </td>
         </tr>
         {% endfor %}
+        <tr data-queue-filter-empty hidden>
+          <td colspan="6">
+            <div class="empty-state">
+              <p class="empty-state-title">Tidak ada antrean yang cocok dengan filter</p>
+              <p class="page-subtitle">Ubah kata kunci pencarian atau pilih tab status Semua.</p>
+            </div>
+          </td>
+        </tr>
       </tbody>
     </table>
+  </div>
+  <div class="table-footer">
+    <span>Menampilkan <span data-queue-visible>{{ count_all }}</span> dari {{ count_all }} antrean hari ini</span>
+    <span>Daftar diperbarui otomatis setiap 15 detik &middot; Tekan / untuk cari cepat</span>
   </div>
   {% endif %}
 </section>

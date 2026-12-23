@@ -8,8 +8,8 @@ use crate::domain::{now_wib_plus_hours, Role, UserId};
 use crate::error::AppError;
 use crate::modules::core_auth::{audit, password, repo};
 use crate::web::auth::{
-    append_set_cookie, build_session_cookie, clear_session_cookie, generate_random_token,
-    hash_token, require_role, AuthUser, OptionalAuthUser,
+    append_set_cookie, build_browser_session_cookie, build_session_cookie, clear_session_cookie,
+    generate_random_token, hash_token, require_role, AuthUser, OptionalAuthUser,
 };
 use crate::web::csrf::verify_csrf;
 use crate::web::template::HtmlTemplate;
@@ -33,6 +33,7 @@ struct SetupTemplate {
 #[template(path = "auth/login.html")]
 struct LoginTemplate {
     clinic_name: String,
+    lan_address: String,
     error_message: Option<String>,
     username: String,
 }
@@ -42,6 +43,7 @@ struct UserListItem {
     username: String,
     full_name: String,
     role_label: &'static str,
+    role_badge_class: &'static str,
     is_active: bool,
     is_self: bool,
 }
@@ -92,6 +94,8 @@ pub struct SetupForm {
 pub struct LoginForm {
     username: String,
     password: String,
+    remember_present: Option<String>,
+    remember_shift: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,17 +142,29 @@ async fn load_clinic_name(state: &AppState) -> Result<String, AppError> {
         .unwrap_or_else(|| "Klinik Praktik Mandiri".to_string()))
 }
 
-async fn issue_session_cookie(state: &AppState, user_id: UserId) -> Result<HeaderMap, AppError> {
+async fn issue_session_cookie(
+    state: &AppState,
+    user_id: UserId,
+    remember_shift: bool,
+) -> Result<HeaderMap, AppError> {
     let raw_token = generate_random_token();
     let token_hash = hash_token(&raw_token);
     let csrf_token = generate_random_token();
-    let ttl_hours = state.config.session_ttl_hours;
+    let ttl_hours = if remember_shift {
+        state.config.session_ttl_hours
+    } else {
+        4
+    };
     let expires_at = now_wib_plus_hours(ttl_hours);
 
     repo::create_session(&state.pool, user_id, &token_hash, &csrf_token, &expires_at).await?;
 
     let mut headers = HeaderMap::new();
-    let cookie = build_session_cookie(&raw_token, ttl_hours * 3600)?;
+    let cookie = if remember_shift {
+        build_session_cookie(&raw_token, ttl_hours * 3600)?
+    } else {
+        build_browser_session_cookie(&raw_token)?
+    };
     append_set_cookie(&mut headers, cookie);
     Ok(headers)
 }
@@ -263,7 +279,7 @@ pub async fn setup_submit(
     )
     .await?;
 
-    let cookie_headers = issue_session_cookie(&state, admin_id).await?;
+    let cookie_headers = issue_session_cookie(&state, admin_id, true).await?;
     Ok((cookie_headers, Redirect::to("/")).into_response())
 }
 
@@ -280,6 +296,7 @@ pub async fn login_page(
     let clinic_name = load_clinic_name(&state).await?;
     Ok(HtmlTemplate(LoginTemplate {
         clinic_name,
+        lan_address: crate::web::lan_address_display(),
         error_message: None,
         username: String::new(),
     })
@@ -312,6 +329,7 @@ pub async fn login_submit(
             StatusCode::UNAUTHORIZED,
             HtmlTemplate(LoginTemplate {
                 clinic_name,
+                lan_address: crate::web::lan_address_display(),
                 error_message: Some("Nama pengguna atau kata sandi salah.".to_string()),
                 username,
             }),
@@ -350,6 +368,7 @@ pub async fn login_submit(
             StatusCode::UNAUTHORIZED,
             HtmlTemplate(LoginTemplate {
                 clinic_name,
+                lan_address: crate::web::lan_address_display(),
                 error_message: Some(user_msg.to_string()),
                 username,
             }),
@@ -358,7 +377,9 @@ pub async fn login_submit(
     }
 
     let user_id = UserId(user_row.id);
-    let cookie_headers = issue_session_cookie(&state, user_id).await?;
+    let remember_shift =
+        !(form.remember_present.as_deref() == Some("1") && form.remember_shift.is_none());
+    let cookie_headers = issue_session_cookie(&state, user_id, remember_shift).await?;
     audit::record_audit(
         &state.pool,
         Some(user_id),
@@ -453,15 +474,25 @@ async fn render_users_page(
     let rows = repo::list_users(&state.pool).await?;
     let users = rows
         .into_iter()
-        .map(|r| UserListItem {
-            id: r.id,
-            username: r.username,
-            full_name: r.full_name,
-            role_label: Role::parse(&r.role)
-                .map(Role::display_id)
-                .unwrap_or("Tidak diketahui"),
-            is_active: r.is_active == 1,
-            is_self: r.id == user.user_id.0,
+        .map(|r| {
+            let parsed_role = Role::parse(&r.role);
+            let role_badge_class = match parsed_role {
+                Some(Role::Admin) => "badge-brand",
+                Some(Role::Doctor) => "badge-info",
+                Some(Role::Assistant) => "badge-warning",
+                Some(Role::Receptionist) | None => "badge-neutral",
+            };
+            UserListItem {
+                id: r.id,
+                username: r.username,
+                full_name: r.full_name,
+                role_label: parsed_role
+                    .map(Role::display_id)
+                    .unwrap_or("Tidak diketahui"),
+                role_badge_class,
+                is_active: r.is_active == 1,
+                is_self: r.id == user.user_id.0,
+            }
         })
         .collect();
 
@@ -484,7 +515,7 @@ pub async fn users_page(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     render_users_page(&state, &user, UsersPageView::ok()).await
 }
 
@@ -494,7 +525,7 @@ pub async fn users_create(
     headers: HeaderMap,
     Form(form): Form<CreateUserForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let full_name = form.full_name.trim().to_string();
@@ -604,7 +635,7 @@ pub async fn users_toggle(
     Path(target_id): Path<i64>,
     Form(form): Form<CsrfForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     if target_id == user.user_id.0 {
@@ -673,7 +704,7 @@ pub async fn settings_update(
     headers: HeaderMap,
     Form(form): Form<SettingsForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let clinic_name = form.clinic_name.trim().to_string();

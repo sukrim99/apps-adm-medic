@@ -4,61 +4,110 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Cadangan Data (Backup)</h1>
-    <p class="page-subtitle">Simpan salinan aman basis data klinik ke komputer lokal atau unduh ke flashdisk.</p>
+    <p class="page-subtitle">Simpan salinan aman data klinik ke komputer lokal atau unduh ke flashdisk.</p>
   </div>
-  <div class="quick-actions">
-    <a class="btn btn-secondary" href="/admin/settings">Profil Klinik</a>
-    <a class="btn btn-secondary" href="/reports">Kembali ke Laporan</a>
-  </div>
+  <form method="post" action="/admin/backup/now" class="inline-form">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <button type="submit" class="btn btn-primary">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>Backup Sekarang</span>
+    </button>
+  </form>
 </div>
 
-<section class="card">
-  <h2 class="card-title">Buat Cadangan Sekarang</h2>
-  <div class="alert alert-info" role="status">
-    Sistem menjalankan pencadangan otomatis harian dan menyimpan riwayat selama <strong>30 hari terakhir</strong>.
-    File backup lama yang berusia lebih dari 30 hari akan dibersihkan otomatis agar ruang disk tetap lega.
-  </div>
-  <p class="text-muted">Folder penyimpanan lokal: <code>{{ backup_dir_display }}</code></p>
-  <form method="post" action="/admin/backup/now">
-    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Backup Sekarang</button>
-    </div>
-  </form>
-</section>
-
-<section class="card">
-  <h2 class="card-title">Daftar File Backup Tersedia</h2>
-  {% if files.is_empty() %}
-  <div class="empty-state">
-    <p class="empty-state-title">Belum ada file backup</p>
-    <p class="page-subtitle">Klik tombol <strong>Backup Sekarang</strong> di atas untuk membuat salinan data pertama.</p>
-  </div>
-  {% else %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th scope="col">Nama File</th>
-          <th scope="col" class="text-right">Ukuran (KB)</th>
-          <th scope="col">Waktu Dibuat</th>
-          <th scope="col" class="text-right">Aksi</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for f in files %}
-        <tr>
-          <td><strong>{{ f.filename }}</strong></td>
-          <td class="text-right">{{ f.size_kb }} KB</td>
-          <td>{{ f.modified_display }}</td>
-          <td class="text-right">
-            <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}">Unduh</a>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<nav class="admin-subnav" aria-label="Menu Pengaturan Admin">
+  <a class="subnav-link" href="/admin/settings">Profil Klinik</a>
+  {% if shell.role.can_manage_users() %}
+  <a class="subnav-link" href="/admin/users">Kelola Staf</a>
   {% endif %}
-</section>
+  <a class="subnav-link is-active" href="/admin/backup" aria-current="page">Backup Data</a>
+</nav>
+
+<div class="split-7-5">
+  <div class="section-spacer">
+    <section class="card form-stack">
+      <div class="card-head" style="margin-bottom:0;">
+        <h2 class="card-title">Status Cadangan Terakhir</h2>
+      </div>
+      {% if !files.is_empty() %}
+      {% for f in files %}{% if loop.first %}
+      <div class="backup-last">
+        <div>
+          <p class="label-sm m-0" style="color:inherit;">Backup Berhasil Tersimpan</p>
+          <p class="cell-title mono m-0 mt-2">{{ f.filename }}</p>
+          <p class="cell-sub m-0" style="color:inherit;">{{ f.modified_display }} &middot; {{ f.size_kb }} KB</p>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}" aria-label="Unduh backup terbaru {{ f.filename }}">Unduh Terbaru</a>
+      </div>
+      {% endif %}{% endfor %}
+      {% else %}
+      <div class="alert alert-warning" role="status">
+        Belum ada file cadangan yang tersimpan. Klik <strong>Backup Sekarang</strong> di atas untuk membuat salinan pertama.
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="table-card">
+      <div class="table-card-head">
+        <h2 class="card-title-sm">Riwayat File Backup</h2>
+        <span class="label-sm">{{ files.len() }} file</span>
+      </div>
+      {% if files.is_empty() %}
+      <div class="empty-state">
+        <p class="empty-state-title">Belum ada file backup</p>
+        <p class="page-subtitle">Salinan data yang Anda buat atau jadwal harian otomatis akan tampil di sini.</p>
+      </div>
+      {% else %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Nama File</th>
+              <th scope="col" class="text-right">Ukuran</th>
+              <th scope="col">Waktu Dibuat</th>
+              <th scope="col" class="text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for f in files %}
+            <tr>
+              <td><span class="batch-pill">{{ f.filename }}</span></td>
+              <td class="text-right mono">{{ f.size_kb }} KB</td>
+              <td class="mono text-muted">{{ f.modified_display }}</td>
+              <td class="text-right">
+                <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}" aria-label="Unduh file {{ f.filename }}">Unduh</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="card form-stack">
+    <div class="card-head" style="margin-bottom:0;">
+      <h2 class="card-title">Informasi Server LAN</h2>
+    </div>
+    <div class="info-kv">
+      <div class="info-row">
+        <span class="text-muted">Alamat Server LAN</span>
+        <span class="batch-pill">{{ shell.lan_address }}</span>
+      </div>
+      <div class="info-row">
+        <span class="text-muted">Status Database</span>
+        <span class="badge badge-success">Penyimpanan Lokal Aktif</span>
+      </div>
+      <div class="info-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+        <span class="text-muted">Folder Penyimpanan Lokal</span>
+        <span class="batch-pill" style="word-break:break-all;">{{ backup_dir_display }}</span>
+      </div>
+    </div>
+    <div class="alert alert-info" role="status">
+      <span>Sistem menjalankan pencadangan otomatis harian dengan retensi otomatis <strong>30 hari terakhir</strong>. File lebih lama dari 30 hari dibersihkan otomatis agar ruang penyimpanan tetap lega.</span>
+    </div>
+    <a class="btn btn-secondary" href="/reports">Kembali ke Laporan</a>
+  </aside>
+</div>
 {% endblock %}

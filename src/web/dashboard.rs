@@ -5,7 +5,10 @@ use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
 
-use crate::domain::{today_wib, today_wib_plus_days, VisitStatus};
+use crate::domain::{
+    format_gender_age, format_rupiah, format_time_wib, today_wib, today_wib_plus_days,
+    PaymentMethod, VisitStatus,
+};
 use crate::error::AppError;
 use crate::modules::{core_auth, patients_queue, pharmacy_stock};
 use crate::web::auth::{AuthUser, OptionalAuthUser};
@@ -21,11 +24,17 @@ struct QueueItemView {
     visit_id: i64,
     queue_number: String,
     patient_id: i64,
-    rm_number: String,
     patient_name: String,
+    gender_age: String,
+    allergies: String,
     has_allergies: bool,
+    meta_summary: String,
+    chief_complaint: String,
+    status_code: &'static str,
     status_label: &'static str,
     badge_class: &'static str,
+    registered_time: String,
+    search_haystack: String,
     can_vitals: bool,
     can_emr: bool,
     can_dispense: bool,
@@ -38,9 +47,14 @@ struct QueueItemView {
 #[template(path = "partials/queue_table.html")]
 struct QueuePartialTemplate {
     stats_total: i64,
+    stats_active: i64,
     stats_waiting_assistant: i64,
     stats_waiting_doctor: i64,
+    stats_waiting_pharmacy: i64,
+    stats_waiting_cashier: i64,
     stats_waiting_pharmacy_cashier: i64,
+    stats_paid: i64,
+    count_all: usize,
     items: Vec<QueueItemView>,
     csrf_token: String,
     can_register_patient: bool,
@@ -52,9 +66,14 @@ struct DashboardTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     stats_total: i64,
+    stats_active: i64,
     stats_waiting_assistant: i64,
     stats_waiting_doctor: i64,
+    stats_waiting_pharmacy: i64,
+    stats_waiting_cashier: i64,
     stats_waiting_pharmacy_cashier: i64,
+    stats_paid: i64,
+    count_all: usize,
     items: Vec<QueueItemView>,
     csrf_token: String,
     can_register_patient: bool,
@@ -95,6 +114,41 @@ fn flash_from_code(code: Option<&str>) -> Option<FlashMessage> {
     }
 }
 
+fn build_meta_summary(r: &patients_queue::repo::QueueItemRow, status: VisitStatus) -> String {
+    let mut parts = vec![r.rm_number.clone()];
+    match status {
+        VisitStatus::VitalsDone => {
+            if let (Some(sys), Some(dia)) = (r.systolic_mmhg, r.diastolic_mmhg) {
+                parts.push(format!("TD {sys}/{dia}"));
+            }
+            if let Some(temp) = r.temperature_c {
+                parts.push(format!("{temp:.1}°C"));
+            }
+        }
+        VisitStatus::Examined => {
+            if r.rx_item_count > 0 {
+                parts.push(format!("{} item resep", r.rx_item_count));
+            }
+        }
+        VisitStatus::Dispensed => {
+            if let Some(total) = r.invoice_total {
+                parts.push(format!("Total {}", format_rupiah(total)));
+            }
+        }
+        VisitStatus::Paid => {
+            let method = r
+                .payment_method
+                .as_deref()
+                .and_then(PaymentMethod::parse)
+                .map(PaymentMethod::display_id)
+                .unwrap_or("Lunas");
+            parts.push(format!("Lunas {method}"));
+        }
+        VisitStatus::Registered | VisitStatus::Cancelled => {}
+    }
+    parts.join(" · ")
+}
+
 async fn load_queue_views(
     state: &AppState,
     user: &AuthUser,
@@ -125,15 +179,31 @@ async fn load_queue_views(
                         | VisitStatus::Examined
                         | VisitStatus::Dispensed
                 );
+            let meta_summary = build_meta_summary(&r, status);
+            let gender_age = format_gender_age(&r.gender, &r.birth_date, &today);
+            let registered_time = format_time_wib(&r.created_at);
+            let search_haystack = format!(
+                "{} {} {} {}",
+                r.queue_number, r.patient_name, r.rm_number, r.chief_complaint
+            )
+            .to_lowercase();
+            let allergies = r.allergies.trim().to_string();
+            let has_allergies = !allergies.is_empty();
             QueueItemView {
                 visit_id: r.visit_id,
                 queue_number: r.queue_number,
                 patient_id: r.patient_id,
-                rm_number: r.rm_number,
                 patient_name: r.patient_name,
-                has_allergies: !r.allergies.trim().is_empty(),
+                gender_age,
+                allergies,
+                has_allergies,
+                meta_summary,
+                chief_complaint: r.chief_complaint,
+                status_code: status.as_str(),
                 status_label: status.display_id(),
                 badge_class: status.badge_class(),
+                registered_time,
+                search_haystack,
                 can_vitals,
                 can_emr,
                 can_dispense,
@@ -159,6 +229,7 @@ pub async fn index(
     };
     let clinic_name = load_clinic_name(&state.pool).await?;
     let (stats, items) = load_queue_views(&state, &user).await?;
+    let count_all = items.len();
 
     let today = today_wib();
     let cutoff = today_wib_plus_days(60);
@@ -172,9 +243,14 @@ pub async fn index(
         shell: ShellContext::from_user(clinic_name, &user, "home"),
         flash_message: flash_from_code(query.msg.as_deref()),
         stats_total: stats.total,
+        stats_active: stats.active_count,
         stats_waiting_assistant: stats.waiting_assistant,
         stats_waiting_doctor: stats.waiting_doctor,
+        stats_waiting_pharmacy: stats.waiting_pharmacy,
+        stats_waiting_cashier: stats.waiting_cashier,
         stats_waiting_pharmacy_cashier: stats.waiting_pharmacy_cashier,
+        stats_paid: stats.paid_count,
+        count_all,
         items,
         csrf_token: user.csrf_token.clone(),
         can_register_patient: user.role.can_register_patient(),
@@ -192,11 +268,17 @@ pub async fn queue_partial(
     user: AuthUser,
 ) -> Result<Response, AppError> {
     let (stats, items) = load_queue_views(&state, &user).await?;
+    let count_all = items.len();
     Ok(HtmlTemplate(QueuePartialTemplate {
         stats_total: stats.total,
+        stats_active: stats.active_count,
         stats_waiting_assistant: stats.waiting_assistant,
         stats_waiting_doctor: stats.waiting_doctor,
+        stats_waiting_pharmacy: stats.waiting_pharmacy,
+        stats_waiting_cashier: stats.waiting_cashier,
         stats_waiting_pharmacy_cashier: stats.waiting_pharmacy_cashier,
+        stats_paid: stats.paid_count,
+        count_all,
         items,
         csrf_token: user.csrf_token.clone(),
         can_register_patient: user.role.can_register_patient(),

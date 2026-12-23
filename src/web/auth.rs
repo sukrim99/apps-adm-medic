@@ -64,6 +64,12 @@ pub fn build_session_cookie(
         .map_err(|_| AppError::Internal("Gagal menyusun cookie sesi.".to_string()))
 }
 
+pub fn build_browser_session_cookie(raw_token: &str) -> Result<HeaderValue, AppError> {
+    let value = format!("{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/");
+    HeaderValue::from_str(&value)
+        .map_err(|_| AppError::Internal("Gagal menyusun cookie sesi.".to_string()))
+}
+
 pub fn clear_session_cookie() -> HeaderValue {
     HeaderValue::from_static("medic_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
 }

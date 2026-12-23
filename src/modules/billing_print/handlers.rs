@@ -5,7 +5,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::domain::{
-    format_rupiah, today_wib, InvoiceStatus, PaymentMethod, Role, VisitId, VisitStatus,
+    format_gender_age, format_rupiah, today_wib, InvoiceStatus, PaymentMethod, Role, VisitId,
+    VisitStatus,
 };
 use crate::error::AppError;
 use crate::modules::billing_print::repo;
@@ -98,7 +99,11 @@ struct BillingPayTemplate {
     queue_number: String,
     rm_number: String,
     patient_name: String,
+    gender_age: String,
     visit_status: String,
+    invoice_status_label: &'static str,
+    latest_letter_id: Option<i64>,
+    can_issue_letters: bool,
     is_paid: bool,
     items: Vec<InvoiceItemView>,
     subtotal: i64,
@@ -152,15 +157,14 @@ fn can_manage_tariffs(role: Role) -> bool {
 
 fn can_edit_tariffs(role: Role) -> bool {
     match role {
-        Role::Admin => true,
-        Role::Receptionist | Role::Assistant | Role::Doctor => false,
+        Role::Admin | Role::Doctor => true,
+        Role::Receptionist | Role::Assistant => false,
     }
 }
 
 fn can_accept_payment(role: Role) -> bool {
     match role {
-        Role::Admin | Role::Receptionist | Role::Assistant => true,
-        Role::Doctor => false,
+        Role::Admin | Role::Doctor | Role::Assistant | Role::Receptionist => true,
     }
 }
 
@@ -357,6 +361,9 @@ async fn render_pay(
         && !is_paid;
 
     let clinic_name = load_clinic_name(&state.pool).await?;
+    let today = today_wib();
+    let gender_age = format_gender_age(&header.gender, &header.birth_date, &today);
+    let invoice_status_label = if is_paid { "Lunas" } else { "Belum Lunas" };
 
     Ok((
         status,
@@ -370,7 +377,11 @@ async fn render_pay(
             queue_number: header.queue_number,
             rm_number: header.rm_number,
             patient_name: header.patient_name,
+            gender_age,
             visit_status: visit_status_enum.display_id().to_string(),
+            invoice_status_label,
+            latest_letter_id: header.latest_letter_id,
+            can_issue_letters: user.role.can_issue_letters(),
             is_paid,
             items,
             subtotal,
@@ -418,7 +429,15 @@ pub async fn billing_pay(
     Path(visit_id): Path<i64>,
     Form(form): Form<PayForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin, Role::Receptionist, Role::Assistant])?;
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let raw_discount = form.discount_amount.unwrap_or_default().trim().to_string();
@@ -702,7 +721,7 @@ pub async fn tariff_create(
     headers: HeaderMap,
     Form(form): Form<NewTariffForm>,
 ) -> Result<Response, AppError> {
-    require_role(&user, &[Role::Admin])?;
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     let code = form.code.unwrap_or_default();

@@ -11,8 +11,11 @@
   {% endif %}
 </div>
 
-<section class="card">
-  <h2 class="card-title">Tagihan Menunggu Pembayaran</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Tagihan Menunggu Pembayaran</h2>
+    <span class="label-sm">{{ pending.len() }} tagihan</span>
+  </div>
   {% if pending.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Tidak ada tagihan yang menunggu</p>
@@ -23,22 +26,22 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th scope="col">No. Antrean</th>
+          <th scope="col">Antrean</th>
           <th scope="col">Pasien</th>
           <th scope="col" class="text-right">Total Tagihan</th>
-          <th scope="col">Aksi</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
       <tbody>
         {% for item in pending %}
         <tr>
-          <td><span class="badge badge-brand">{{ item.queue_number }}</span></td>
+          <td><span class="mono text-brand" style="font-weight:700;">{{ item.queue_number }}</span></td>
           <td>
-            <strong>{{ item.patient_name }}</strong><br>
-            <span class="text-muted">{{ item.rm_number }}</span>
+            <div class="cell-title">{{ item.patient_name }}</div>
+            <div class="cell-sub mono">{{ item.rm_number }}</div>
           </td>
-          <td class="text-right"><strong>{{ item.total_label }}</strong></td>
-          <td>
+          <td class="text-right mono"><strong>{{ item.total_label }}</strong></td>
+          <td class="text-right">
             {% if can_pay %}
             <a class="btn btn-primary" href="/billing/{{ item.visit_id }}">Proses Bayar</a>
             {% else %}
@@ -53,8 +56,11 @@
   {% endif %}
 </section>
 
-<section class="card">
-  <h2 class="card-title">Pembayaran Lunas Hari Ini</h2>
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Pembayaran Lunas Hari Ini</h2>
+    <span class="label-sm">{{ paid_today.len() }} transaksi</span>
+  </div>
   {% if paid_today.is_empty() %}
   <div class="empty-state">
     <p class="empty-state-title">Belum ada pembayaran lunas hari ini</p>
@@ -70,18 +76,18 @@
           <th scope="col">Metode</th>
           <th scope="col">Waktu Bayar</th>
           <th scope="col" class="text-right">Total</th>
-          <th scope="col">Aksi</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
       <tbody>
         {% for p in paid_today %}
         <tr>
-          <td><code>{{ p.invoice_number }}</code></td>
-          <td><strong>{{ p.patient_name }}</strong></td>
+          <td><span class="batch-pill">{{ p.invoice_number }}</span></td>
+          <td><span class="cell-title">{{ p.patient_name }}</span></td>
           <td><span class="badge badge-success">{{ p.method_label }}</span></td>
-          <td>{{ p.paid_at }}</td>
-          <td class="text-right"><strong>{{ p.total_label }}</strong></td>
-          <td>
+          <td class="mono text-muted">{{ p.paid_at }}</td>
+          <td class="text-right mono"><strong>{{ p.total_label }}</strong></td>
+          <td class="text-right">
             <a class="btn btn-secondary" href="/billing/{{ p.visit_id }}/receipt">Cetak Struk</a>
           </td>
         </tr>
