@@ -64,6 +64,7 @@ pub struct PatientVisitHistoryRow {
     pub status: String,
     pub chief_complaint: String,
     pub latest_letter_id: Option<i64>,
+    pub has_clinical_data: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -76,6 +77,7 @@ pub struct QueueStats {
     pub waiting_cashier: i64,
     pub waiting_pharmacy_cashier: i64,
     pub paid_count: i64,
+    pub cancelled_count: i64,
 }
 
 pub struct PatientInput<'a> {
@@ -174,7 +176,7 @@ pub async fn search_patients_with_visit_meta(
             "SELECT p.id, p.rm_number, p.nik, p.full_name, p.birth_date, p.gender,
                     p.phone, p.address, p.allergies,
                     (SELECT MAX(v.visit_date) FROM visits v WHERE v.patient_id = p.id AND v.status != 'CANCELLED') AS last_visit_date,
-                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status != 'CANCELLED' ORDER BY v.id DESC LIMIT 1) AS today_queue_number
+                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status NOT IN ('CANCELLED', 'PAID') ORDER BY v.id DESC LIMIT 1) AS today_queue_number
              FROM patients p
              ORDER BY p.id DESC LIMIT ?2;",
         )
@@ -188,7 +190,7 @@ pub async fn search_patients_with_visit_meta(
             "SELECT p.id, p.rm_number, p.nik, p.full_name, p.birth_date, p.gender,
                     p.phone, p.address, p.allergies,
                     (SELECT MAX(v.visit_date) FROM visits v WHERE v.patient_id = p.id AND v.status != 'CANCELLED') AS last_visit_date,
-                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status != 'CANCELLED' ORDER BY v.id DESC LIMIT 1) AS today_queue_number
+                    (SELECT v.queue_number FROM visits v WHERE v.patient_id = p.id AND v.visit_date = ?1 AND v.status NOT IN ('CANCELLED', 'PAID') ORDER BY v.id DESC LIMIT 1) AS today_queue_number
              FROM patients p
              WHERE p.full_name LIKE ?2
                 OR p.rm_number LIKE ?2
@@ -551,14 +553,15 @@ pub async fn cancel_visit(
 }
 
 pub async fn get_queue_stats(pool: &SqlitePool, visit_date: &str) -> Result<QueueStats, AppError> {
-    let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+    let row: (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT
             COUNT(CASE WHEN status != 'CANCELLED' THEN 1 END),
             COUNT(CASE WHEN status = 'REGISTERED' THEN 1 END),
             COUNT(CASE WHEN status = 'VITALS_DONE' THEN 1 END),
             COUNT(CASE WHEN status = 'EXAMINED' THEN 1 END),
             COUNT(CASE WHEN status = 'DISPENSED' THEN 1 END),
-            COUNT(CASE WHEN status = 'PAID' THEN 1 END)
+            COUNT(CASE WHEN status = 'PAID' THEN 1 END),
+            COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END)
          FROM visits
          WHERE visit_date = ?1;",
     )
@@ -576,6 +579,7 @@ pub async fn get_queue_stats(pool: &SqlitePool, visit_date: &str) -> Result<Queu
         waiting_cashier: row.4,
         waiting_pharmacy_cashier,
         paid_count: row.5,
+        cancelled_count: row.6,
     })
 }
 
@@ -623,7 +627,13 @@ pub async fn list_patient_visits(
                 queue_number,
                 status,
                 chief_complaint,
-                (SELECT ml.id FROM medical_letters ml WHERE ml.visit_id = visits.id ORDER BY ml.id DESC LIMIT 1) AS latest_letter_id
+                (SELECT ml.id FROM medical_letters ml WHERE ml.visit_id = visits.id ORDER BY ml.id DESC LIMIT 1) AS latest_letter_id,
+                CASE
+                    WHEN EXISTS (SELECT 1 FROM vitals vt WHERE vt.visit_id = visits.id)
+                      OR EXISTS (SELECT 1 FROM medical_records mr WHERE mr.visit_id = visits.id)
+                    THEN 1
+                    ELSE 0
+                END AS has_clinical_data
          FROM visits
          WHERE patient_id = ?1
          ORDER BY visit_date DESC, id DESC

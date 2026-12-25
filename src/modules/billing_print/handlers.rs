@@ -5,8 +5,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::domain::{
-    format_gender_age, format_rupiah, today_wib, InvoiceStatus, PaymentMethod, Role, VisitId,
-    VisitStatus,
+    format_date_short_id, format_gender_age, format_rupiah, format_time_wib, today_wib,
+    InvoiceStatus, PaymentMethod, Role, VisitId, VisitStatus,
 };
 use crate::error::AppError;
 use crate::modules::billing_print::repo;
@@ -194,9 +194,12 @@ fn payment_method_label(raw: Option<&str>) -> &'static str {
 }
 
 fn format_timestamp_display(raw: &str) -> String {
-    match (raw.get(..10), raw.get(11..16)) {
-        (Some(date), Some(time)) => format!("{date} {time}"),
-        _ => raw.to_string(),
+    let date = format_date_short_id(raw);
+    let time = format_time_wib(raw);
+    if time != "-" {
+        format!("{date} {time}")
+    } else {
+        date
     }
 }
 

@@ -43,6 +43,7 @@ pub struct EmrVisitDetailRow {
     pub vitals_notes: Option<String>,
     pub vitals_recorded_at: Option<String>,
     pub vitals_recorder_name: Option<String>,
+    pub visit_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -53,6 +54,8 @@ pub struct LatestSoapRow {
     pub assessment: String,
     pub icd10_code: String,
     pub plan: String,
+    pub created_at: String,
+    pub doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -80,10 +83,30 @@ pub struct ExistingRxItemRow {
 
 #[derive(Debug, Clone, FromRow)]
 pub struct PriorVisitRow {
+    pub visit_id: i64,
     pub visit_date: String,
-    pub assessment: String,
-    pub plan: String,
-    pub revision_no: i64,
+    pub doctor_name: Option<String>,
+    pub subjective: Option<String>,
+    pub objective: Option<String>,
+    pub assessment: Option<String>,
+    pub icd10_code: Option<String>,
+    pub plan: Option<String>,
+    pub systolic_mmhg: Option<i64>,
+    pub diastolic_mmhg: Option<i64>,
+    pub heart_rate_bpm: Option<i64>,
+    pub temperature_c: Option<f64>,
+    pub respiratory_rate: Option<i64>,
+    pub weight_kg: Option<f64>,
+    pub height_cm: Option<f64>,
+    pub spo2_pct: Option<i64>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct HistoryRxItemRow {
+    pub medicine_name: String,
+    pub unit: String,
+    pub qty: i64,
+    pub dosage_instruction: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,11 +345,13 @@ pub async fn get_emr_visit_detail(
                 vt.respiratory_rate, vt.weight_kg, vt.height_cm, vt.spo2_pct,
                 vt.notes AS vitals_notes,
                 vt.recorded_at AS vitals_recorded_at,
-                u_vt.full_name AS vitals_recorder_name
+                u_vt.full_name AS vitals_recorder_name,
+                u_doc.full_name AS visit_doctor_name
          FROM visits v
          INNER JOIN patients p ON p.id = v.patient_id
          LEFT JOIN vitals vt ON vt.visit_id = v.id
          LEFT JOIN users u_vt ON u_vt.id = vt.recorded_by
+         LEFT JOIN users u_doc ON u_doc.id = v.doctor_id
          WHERE v.id = ?1;",
     )
     .bind(visit_id.0)
@@ -340,10 +365,12 @@ pub async fn get_latest_soap(
     visit_id: VisitId,
 ) -> Result<Option<LatestSoapRow>, AppError> {
     let row = sqlx::query_as::<_, LatestSoapRow>(
-        "SELECT revision_no, subjective, objective, assessment, icd10_code, plan
-         FROM medical_records
-         WHERE visit_id = ?1
-         ORDER BY revision_no DESC
+        "SELECT mr.revision_no, mr.subjective, mr.objective, mr.assessment, mr.icd10_code, mr.plan,
+                mr.created_at, u.full_name AS doctor_name
+         FROM medical_records mr
+         LEFT JOIN users u ON u.id = mr.doctor_id
+         WHERE mr.visit_id = ?1
+         ORDER BY mr.revision_no DESC
          LIMIT 1;",
     )
     .bind(visit_id.0)
@@ -426,24 +453,75 @@ pub async fn list_existing_rx_items(
     Ok(rows)
 }
 
+pub async fn list_rx_items_with_medicine(
+    pool: &SqlitePool,
+    visit_id: VisitId,
+) -> Result<Vec<HistoryRxItemRow>, AppError> {
+    let rows = sqlx::query_as::<_, HistoryRxItemRow>(
+        "SELECT m.name AS medicine_name, m.unit, pi.qty, pi.dosage_instruction
+         FROM prescription_items pi
+         INNER JOIN prescriptions pr ON pr.id = pi.prescription_id
+         INNER JOIN medicines m ON m.id = pi.medicine_id
+         WHERE pr.visit_id = ?1 AND pr.status != 'CANCELLED'
+         ORDER BY pi.id ASC;",
+    )
+    .bind(visit_id.0)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn get_prescription_status(
+    pool: &SqlitePool,
+    visit_id: VisitId,
+) -> Result<Option<String>, AppError> {
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM prescriptions WHERE visit_id = ?1 AND status != 'CANCELLED' LIMIT 1;",
+    )
+    .bind(visit_id.0)
+    .fetch_optional(pool)
+    .await?;
+    Ok(status)
+}
+
 pub async fn list_prior_visits(
     pool: &SqlitePool,
     patient_id: PatientId,
     exclude_visit_id: VisitId,
 ) -> Result<Vec<PriorVisitRow>, AppError> {
     let rows = sqlx::query_as::<_, PriorVisitRow>(
-        "SELECT v.visit_date, mr.assessment, mr.plan, mr.revision_no
+        "SELECT v.id AS visit_id,
+                v.visit_date,
+                u_doc.full_name AS doctor_name,
+                mr.subjective,
+                mr.objective,
+                mr.assessment,
+                mr.icd10_code,
+                mr.plan,
+                vt.systolic_mmhg,
+                vt.diastolic_mmhg,
+                vt.heart_rate_bpm,
+                vt.temperature_c,
+                vt.respiratory_rate,
+                vt.weight_kg,
+                vt.height_cm,
+                vt.spo2_pct
          FROM visits v
-         INNER JOIN medical_records mr ON mr.visit_id = v.id
+         LEFT JOIN medical_records mr
+                ON mr.visit_id = v.id
+               AND mr.revision_no = (
+                   SELECT MAX(mr2.revision_no)
+                   FROM medical_records mr2
+                   WHERE mr2.visit_id = v.id
+               )
+         LEFT JOIN users u_doc ON u_doc.id = mr.doctor_id
+         LEFT JOIN vitals vt ON vt.visit_id = v.id
          WHERE v.patient_id = ?1
            AND v.id != ?2
-           AND mr.revision_no = (
-               SELECT MAX(mr2.revision_no)
-               FROM medical_records mr2
-               WHERE mr2.visit_id = v.id
-           )
+           AND v.status != 'CANCELLED'
+           AND (mr.id IS NOT NULL OR vt.id IS NOT NULL)
          ORDER BY v.visit_date DESC, v.id DESC
-         LIMIT 10;",
+         LIMIT 5;",
     )
     .bind(patient_id.0)
     .bind(exclude_visit_id.0)

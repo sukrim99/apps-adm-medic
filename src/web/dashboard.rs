@@ -54,6 +54,7 @@ struct QueuePartialTemplate {
     stats_waiting_cashier: i64,
     stats_waiting_pharmacy_cashier: i64,
     stats_paid: i64,
+    stats_cancelled: i64,
     count_all: usize,
     items: Vec<QueueItemView>,
     csrf_token: String,
@@ -73,6 +74,7 @@ struct DashboardTemplate {
     stats_waiting_cashier: i64,
     stats_waiting_pharmacy_cashier: i64,
     stats_paid: i64,
+    stats_cancelled: i64,
     count_all: usize,
     items: Vec<QueueItemView>,
     csrf_token: String,
@@ -156,63 +158,62 @@ async fn load_queue_views(
     let today = today_wib();
     let stats = patients_queue::repo::get_queue_stats(&state.pool, &today).await?;
     let rows = patients_queue::repo::list_today_queue(&state.pool, &today).await?;
-    let items = rows
-        .into_iter()
-        .map(|r| {
-            let status = VisitStatus::parse(&r.status).unwrap_or(VisitStatus::Registered);
-            let can_vitals = user.role.can_input_vitals()
-                && matches!(status, VisitStatus::Registered | VisitStatus::VitalsDone);
-            let can_emr = user.role.can_write_emr()
-                && matches!(
-                    status,
-                    VisitStatus::Registered | VisitStatus::VitalsDone | VisitStatus::Examined
-                );
-            let can_dispense =
-                user.role.can_dispense_medicine() && matches!(status, VisitStatus::Examined);
-            let can_pay = user.role.can_use_billing() && matches!(status, VisitStatus::Dispensed);
-            let can_receipt = user.role.can_view_billing() && matches!(status, VisitStatus::Paid);
-            let can_cancel = user.role.can_register_patient()
-                && matches!(
-                    status,
-                    VisitStatus::Registered
-                        | VisitStatus::VitalsDone
-                        | VisitStatus::Examined
-                        | VisitStatus::Dispensed
-                );
-            let meta_summary = build_meta_summary(&r, status);
-            let gender_age = format_gender_age(&r.gender, &r.birth_date, &today);
-            let registered_time = format_time_wib(&r.created_at);
-            let search_haystack = format!(
-                "{} {} {} {}",
-                r.queue_number, r.patient_name, r.rm_number, r.chief_complaint
-            )
-            .to_lowercase();
-            let allergies = r.allergies.trim().to_string();
-            let has_allergies = !allergies.is_empty();
-            QueueItemView {
-                visit_id: r.visit_id,
-                queue_number: r.queue_number,
-                patient_id: r.patient_id,
-                patient_name: r.patient_name,
-                gender_age,
-                allergies,
-                has_allergies,
-                meta_summary,
-                chief_complaint: r.chief_complaint,
-                status_code: status.as_str(),
-                status_label: status.display_id(),
-                badge_class: status.badge_class(),
-                registered_time,
-                search_haystack,
-                can_vitals,
-                can_emr,
-                can_dispense,
-                can_pay,
-                can_receipt,
-                can_cancel,
-            }
-        })
-        .collect();
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let status = VisitStatus::parse(&r.status)
+            .ok_or_else(|| AppError::Internal("Status kunjungan tidak dikenali.".to_string()))?;
+        let can_vitals = user.role.can_input_vitals()
+            && matches!(status, VisitStatus::Registered | VisitStatus::VitalsDone);
+        let can_emr = user.role.can_write_emr()
+            && matches!(
+                status,
+                VisitStatus::Registered | VisitStatus::VitalsDone | VisitStatus::Examined
+            );
+        let can_dispense =
+            user.role.can_dispense_medicine() && matches!(status, VisitStatus::Examined);
+        let can_pay = user.role.can_use_billing() && matches!(status, VisitStatus::Dispensed);
+        let can_receipt = user.role.can_view_billing() && matches!(status, VisitStatus::Paid);
+        let can_cancel = user.role.can_register_patient()
+            && matches!(
+                status,
+                VisitStatus::Registered
+                    | VisitStatus::VitalsDone
+                    | VisitStatus::Examined
+                    | VisitStatus::Dispensed
+            );
+        let meta_summary = build_meta_summary(&r, status);
+        let gender_age = format_gender_age(&r.gender, &r.birth_date, &today);
+        let registered_time = format_time_wib(&r.created_at);
+        let search_haystack = format!(
+            "{} {} {} {}",
+            r.queue_number, r.patient_name, r.rm_number, r.chief_complaint
+        )
+        .to_lowercase();
+        let allergies = r.allergies.trim().to_string();
+        let has_allergies = !allergies.is_empty();
+        items.push(QueueItemView {
+            visit_id: r.visit_id,
+            queue_number: r.queue_number,
+            patient_id: r.patient_id,
+            patient_name: r.patient_name,
+            gender_age,
+            allergies,
+            has_allergies,
+            meta_summary,
+            chief_complaint: r.chief_complaint,
+            status_code: status.as_str(),
+            status_label: status.display_id(),
+            badge_class: status.badge_class(),
+            registered_time,
+            search_haystack,
+            can_vitals,
+            can_emr,
+            can_dispense,
+            can_pay,
+            can_receipt,
+            can_cancel,
+        });
+    }
     Ok((stats, items))
 }
 
@@ -250,6 +251,7 @@ pub async fn index(
         stats_waiting_cashier: stats.waiting_cashier,
         stats_waiting_pharmacy_cashier: stats.waiting_pharmacy_cashier,
         stats_paid: stats.paid_count,
+        stats_cancelled: stats.cancelled_count,
         count_all,
         items,
         csrf_token: user.csrf_token.clone(),
@@ -278,6 +280,7 @@ pub async fn queue_partial(
         stats_waiting_cashier: stats.waiting_cashier,
         stats_waiting_pharmacy_cashier: stats.waiting_pharmacy_cashier,
         stats_paid: stats.paid_count,
+        stats_cancelled: stats.cancelled_count,
         count_all,
         items,
         csrf_token: user.csrf_token.clone(),

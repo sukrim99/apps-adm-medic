@@ -45,12 +45,13 @@
       <p class="page-subtitle">Nomor RM dibuat otomatis berurutan (berikutnya: <span class="mono text-brand">{{ next_rm_preview }}</span>).</p>
     </div>
     <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#new-patient-panel" aria-label="Tutup form pasien baru">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
 
   <form method="post" action="/patients" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <p class="form-hint m-0">Kolom bertanda * wajib diisi; kolom lainnya bersifat opsional.</p>
     <div class="form-grid-3">
       <div class="form-group">
         <label for="np-name">Nama Lengkap *</label>
@@ -72,7 +73,7 @@
         <input id="np-phone" name="phone" type="tel" placeholder="0812-xxxx-xxxx">
       </div>
       <div class="form-group">
-        <label for="np-nik">NIK (Opsional)</label>
+        <label for="np-nik">NIK</label>
         <input id="np-nik" name="nik" type="text" class="mono" placeholder="16 digit NIK KTP">
       </div>
       <div class="form-group">
@@ -86,7 +87,7 @@
       <div class="form-group span-3 allergy-field">
         <label for="np-allergies">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
-          <span>Alergi Obat / Makanan (jika ada)</span>
+          <span>Alergi Obat / Makanan</span>
         </label>
         <input id="np-allergies" name="allergies" type="text" aria-describedby="np-allergies-hint" placeholder="Contoh: Amoxicillin, Ibuprofen (kosongkan jika tidak ada)">
         <span id="np-allergies-hint" class="form-hint">Akan ditampilkan sebagai peringatan merah permanen di layar Dokter dan Farmasi.</span>
@@ -107,7 +108,7 @@
 <section class="table-card" aria-label="Daftar Pasien Terdaftar">
   <div class="table-card-head">
     <h2 class="card-title-sm">Master Data Pasien</h2>
-    <span class="label-sm">Menampilkan {{ patients.len() }} pasien terbaru</span>
+    <span id="patient-count-label" class="label-sm" aria-live="polite">Menampilkan {{ patients.len() }} pasien terbaru</span>
   </div>
 
   <div class="table-wrap">
@@ -116,7 +117,7 @@
         <tr>
           <th scope="col">No. RM</th>
           <th scope="col">Biodata Pasien</th>
-          <th scope="col">No. HP &amp; Alamat</th>
+          <th scope="col" class="col-tablet-hide">No. HP &amp; Alamat</th>
           <th scope="col">Kunjungan Terakhir</th>
           <th scope="col" class="text-right">Aksi</th>
         </tr>

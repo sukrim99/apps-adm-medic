@@ -3,7 +3,7 @@
 - **Proyek:** `apps-adm-medic` (`D:\CODE-REPO\apps-adm-medic`)
 - **Sumber:** Audit QA Browser nyata 4 persona (Desktop `1366x768` & Tablet `768x1024`) + Analisa `ux-clinic-analyst` pada branch `v1.6`
 - **Tanggal:** 24 Desember 2026
-- **Status:** Siap Dieksekusi *(menunggu aba-aba mulai dari pengguna)*
+- **Status:** Selesai & Terverifikasi (25 Desember 2026 — branch `v1.7`, cadangan `v1.6` terkunci di `backup/v1.6` & tag `v1.6-backup`)
 
 ---
 
@@ -112,13 +112,13 @@
 ---
 
 ## 4. Kriteria Selesai (Acceptance Criteria)
-- [ ] Memilih obat yang cocok dengan alergi pasien di `/emr/:id` langsung menampilkan peringatan merah inline (non-blocking).
-- [ ] Diskon tampil di ringkasan omzet `/reports`, hitungan batal sinkron antara `/` dan `/reports`, dan tombol ekspor jelas.
-- [ ] Tombol `Nonaktifkan` staf meminta konfirmasi sebelum memutus akses.
-- [ ] Pasien `PAID` hari ini bisa didaftarkan kunjungan ulang dari `/patients`, dan tombol `Cetak Struk`/`Cetak Surat`/`Lihat RM` terlihat di atas lipatan `/patients/:id`.
-- [ ] Dokter & Asisten bisa membaca riwayat RM lengkap (vital, SOAP, tindakan, resep) secara *read-only* dari Profil Pasien, Ruang Dokter (lipatan langsung tanpa pindah halaman), dan Pemeriksaan Awal tanpa merusak layout `1366x768`; Resepsionis mendapat `403 Forbidden`.
-- [ ] Login bersih 1 form standar tanpa kartu peran kosmetik.
-- [ ] Unggah file `.db` valid dari browser berhasil diverifikasi & dijadwalkan untuk dipulihkan; file korup/bukan SQLite/kebesaran ditolak aman.
-- [ ] Pratinjau cetak A5 terpusat rapi; form surat hanya menampilkan seksi jenis surat aktif; seluruh tanggal memakai format Indonesia.
-- [ ] Tabel `/patients` di Tablet `768x1024` bebas overflow horizontal.
-- [ ] `scripts/check.ps1 -Mode full` keluar `PASS` (CSS `<= 25 KB`, JS `<= 20 KB`, nol CDN, seluruh test lulus, `.exe` rilis terbaru terverifikasi).
+- [x] Memilih obat yang cocok dengan alergi pasien di `/emr/:id` langsung menampilkan peringatan merah inline (non-blocking).
+- [x] Diskon tampil di ringkasan omzet `/reports`, hitungan batal sinkron antara `/` dan `/reports`, dan tombol ekspor jelas.
+- [x] Tombol `Nonaktifkan` staf meminta konfirmasi sebelum memutus akses.
+- [x] Pasien `PAID` hari ini bisa didaftarkan kunjungan ulang dari `/patients`, dan tombol `Cetak Struk`/`Cetak Surat`/`Lihat RM` terlihat di atas lipatan `/patients/:id`.
+- [x] Dokter & Asisten bisa membaca riwayat RM lengkap (vital, SOAP, tindakan, resep) secara *read-only* dari Profil Pasien, Ruang Dokter (lipatan langsung tanpa pindah halaman), dan Pemeriksaan Awal tanpa merusak layout `1366x768`; Resepsionis mendapat `403 Forbidden`.
+- [x] Login bersih 1 form standar tanpa kartu peran kosmetik.
+- [x] Unggah file `.db` valid dari browser berhasil diverifikasi & dijadwalkan untuk dipulihkan; file korup/bukan SQLite/kebesaran ditolak aman.
+- [x] Pratinjau cetak A5 terpusat rapi; form surat hanya menampilkan seksi jenis surat aktif; seluruh tanggal memakai format Indonesia.
+- [x] Tabel `/patients` di Tablet `768x1024` bebas overflow horizontal.
+- [x] `scripts/check.ps1 -Mode full` keluar `PASS` (CSS `<= 25 KB`, JS `<= 20 KB`, nol CDN, seluruh test lulus, `.exe` rilis terbaru terverifikasi).

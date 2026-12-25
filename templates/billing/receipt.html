@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Struk {{ invoice_number }} — {{ clinic_name }}</title>
   <link rel="icon" type="image/png" href="/static/img/favicon.png">
-  <link rel="stylesheet" href="/static/css/app.css?v=6">
-  <link rel="stylesheet" href="/static/css/print.css?v=6">
-  <script src="/static/js/htmx.min.js?v=5" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=7">
+  <link rel="stylesheet" href="/static/css/print.css?v=7">
+  <script src="/static/js/htmx.min.js?v=7" defer></script>
 </head>
 <body>
   <div class="toolbar no-print" style="max-width:760px;margin:16px auto;padding:0 16px;">
     <div class="quick-actions">
       <a class="btn {% if mode == "thermal58" %}btn-primary{% else %}btn-secondary{% endif %}" href="/billing/{{ visit_id }}/receipt?mode=thermal58">Thermal 58mm</a>
       <a class="btn {% if mode == "thermal80" %}btn-primary{% else %}btn-secondary{% endif %}" href="/billing/{{ visit_id }}/receipt?mode=thermal80">Thermal 80mm</a>
-      <a class="btn {% if mode == "a4" %}btn-primary{% else %}btn-secondary{% endif %}" href="/billing/{{ visit_id }}/receipt?mode=a4">A4</a>
+      <a class="btn {% if mode == "a4" %}btn-primary{% else %}btn-secondary{% endif %}" href="/billing/{{ visit_id }}/receipt?mode=a4">Ukuran A4</a>
     </div>
     <div class="quick-actions">
       <button type="button" class="btn btn-primary" data-print>Cetak Sekarang</button>

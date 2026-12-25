@@ -364,6 +364,8 @@ async fn cash_payment_calculates_discount_change_updates_status_and_audits_witho
         assert!(html.contains("Rp 40.000"));
         assert!(html.contains("Konsultasi Dokter Umum"));
         assert!(html.contains("Paracetamol 500mg"));
+        assert!(html.contains("WIB"));
+        assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(&today_wib())));
     }
 }
 

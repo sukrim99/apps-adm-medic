@@ -512,12 +512,22 @@ async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
     drop(app);
     pool.close().await;
 
-    // Seed synthetic WAL/SHM sidecars to verify pre-restore sidecar backup.
-    // On Windows, sqlx's SQLite worker thread may still be unmapping `-shm` briefly after close().
+    // Wait for sqlx's SQLite worker thread to finish unlinking live WAL/SHM sidecars
+    // after close() before seeding synthetic sidecars; otherwise the closing worker
+    // can delete our newly written `-wal`/`-shm` before `apply_pending_restore` runs.
     let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
     let shm_path = PathBuf::from(format!("{}-shm", db_path.display()));
     let bak_wal_path = PathBuf::from(format!("{}.before_restore.bak-wal", db_path.display()));
     let bak_shm_path = PathBuf::from(format!("{}.before_restore.bak-shm", db_path.display()));
+    for _ in 0..40 {
+        if !wal_path.exists() && !shm_path.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    // Seed synthetic WAL/SHM sidecars to verify pre-restore sidecar backup.
+    // Keep retry loop in case Windows OS file handles are still releasing briefly.
     for attempt in 0..20 {
         match (
             std::fs::write(&wal_path, b"wal-test"),
@@ -530,6 +540,10 @@ async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
             (Err(e), _) | (_, Err(e)) => panic!("gagal menulis sidecar WAL/SHM untuk test: {e}"),
         }
     }
+    assert!(
+        wal_path.exists() && shm_path.exists(),
+        "synthetic WAL/SHM sidecars must exist before apply_pending_restore"
+    );
 
     let applied = apply_pending_restore(&db_path).expect("apply pending restore");
     assert!(applied);
@@ -550,5 +564,483 @@ async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
     assert_eq!(restored_name, "Klinik Awal");
 
     restored_pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn build_multipart_body(
+    boundary: &str,
+    csrf: Option<&str>,
+    file_part: Option<(&str, &[u8])>,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    if let Some(token) = csrf {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{token}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    if let Some((filename, bytes)) = file_part {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"backup_file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn build_multipart_file_before_csrf(
+    boundary: &str,
+    file_part: (&str, &[u8]),
+    csrf_after: Option<&str>,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    let (filename, bytes) = file_part;
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"backup_file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n");
+    if let Some(token) = csrf_after {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{token}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+async fn send_multipart(
+    app: &axum::Router,
+    uri: &str,
+    cookie: Option<&str>,
+    csrf_header: Option<&str>,
+    boundary: &str,
+    body: Vec<u8>,
+) -> axum::response::Response {
+    let mut builder = Request::builder().method("POST").uri(uri).header(
+        header::CONTENT_TYPE,
+        format!("multipart/form-data; boundary={boundary}"),
+    );
+    if let Some(c) = cookie {
+        builder = builder.header(COOKIE, c);
+    }
+    if let Some(t) = csrf_header {
+        builder = builder.header("X-CSRF-Token", t);
+    }
+    app.clone()
+        .oneshot(builder.body(Body::from(body)).expect("multipart req"))
+        .await
+        .expect("send multipart")
+}
+
+fn count_upload_temp_files(backup_dir: &std::path::Path) -> usize {
+    std::fs::read_dir(backup_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with(".upload.tmp."))
+        .count()
+}
+
+#[tokio::test]
+async fn backup_upload_valid_db_stages_restore_for_admin_and_doctor_and_cleans_temp() {
+    let dir = make_temp_dir("upload-valid");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+Flashdisk&doctor_name=dr.+Unggah&doctor_sip=SIP-UP-1&address=Jl.+Unggah&phone=081299&thermal_width_mm=80&admin_full_name=Admin+Utama&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    let create_doc = format!(
+        "_csrf={admin_csrf}&full_name=Dokter+Unggah&username=dokter&role=DOCTOR&password=Password123"
+    );
+    assert_eq!(
+        send_form(&app, "/admin/users", Some(&admin_cookie), &create_doc)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let (doc_cookie, doc_csrf) = login_as(&app, "dokter", "Password123").await;
+
+    // Create a valid snapshot backup (> 1 MB via padded audit row to also verify upload route limit > 1 MB)
+    let big_pad = "x".repeat(1_200_000);
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, summary, created_at)
+         VALUES (1, 'TEST_PAD', 'backup', ?1, '2026-12-25T10:00:00+07:00');",
+    )
+    .bind(&big_pad)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let generated_name = run_backup_now(&pool, &backup_dir, None)
+        .await
+        .expect("create valid backup file");
+    let valid_db_bytes = std::fs::read(backup_dir.join(&generated_name)).expect("read backup");
+    assert!(
+        valid_db_bytes.len() > 1_024 * 1024,
+        "test fixture should exceed global 1 MB body limit"
+    );
+
+    // Backup page displays Indonesian date/time format with WIB (C4)
+    let page_resp = send_get(&app, "/admin/backup", Some(&admin_cookie)).await;
+    assert_eq!(page_resp.status(), StatusCode::OK);
+    let page_html = read_html(page_resp).await;
+    assert!(page_html.contains(" WIB"));
+    assert!(
+        [
+            " Jan ", " Feb ", " Mar ", " Apr ", " Mei ", " Jun ", " Jul ", " Agu ", " Sep ",
+            " Okt ", " Nov ", " Des "
+        ]
+        .iter()
+        .any(|m| page_html.contains(m)),
+        "expected Indonesian short month name in /admin/backup modified_display"
+    );
+
+    // Mutate live DB so restore outcome is observable
+    sqlx::query("UPDATE clinic_settings SET clinic_name = 'Klinik Baru' WHERE id = 1;")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. Admin uploads valid .db with path-prefixed filename (must strip path & sanitize)
+    let boundary = "----MedicUploadValidAdmin";
+    let body = build_multipart_body(
+        boundary,
+        Some(&admin_csrf),
+        Some((
+            "C:\\flashdisk\\..\\backup klinik (2026).DB",
+            &valid_db_bytes,
+        )),
+    );
+    let resp = send_multipart(
+        &app,
+        "/admin/backup/upload",
+        Some(&admin_cookie),
+        None,
+        boundary,
+        body,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get(LOCATION).expect("location"),
+        "/admin/backup?msg=restore_uploaded"
+    );
+    assert_eq!(count_upload_temp_files(&backup_dir), 0);
+
+    let pending_path = PathBuf::from(format!("{}.restore_pending", db_path.display()));
+    let meta_path = PathBuf::from(format!("{}.restore_pending.meta", db_path.display()));
+    assert!(pending_path.exists());
+    assert!(meta_path.exists());
+    let meta_label = std::fs::read_to_string(&meta_path).expect("read meta");
+    assert!(!meta_label.contains('\\'));
+    assert!(!meta_label.contains('/'));
+    assert!(!meta_label.contains(".."));
+
+    let has_pre_restore = std::fs::read_dir(&backup_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .any(|n| n.starts_with("pre-restore-") && n.ends_with(".db"));
+    assert!(has_pre_restore);
+
+    let audit_summaries: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM audit_logs WHERE action = 'DB_RESTORE_UPLOAD_STAGE' AND entity_type = 'backup';",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_summaries.len(), 1);
+    assert!(!audit_summaries[0].contains("flashdisk"));
+
+    // Flash message on /admin/backup?msg=restore_uploaded
+    let flash_resp = send_get(
+        &app,
+        "/admin/backup?msg=restore_uploaded",
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(flash_resp.status(), StatusCode::OK);
+    let flash_html = read_html(flash_resp).await;
+    assert!(flash_html.contains("File cadangan unggahan lolos pemeriksaan"));
+
+    // 2. Doctor can also upload using X-CSRF-Token header
+    let doc_boundary = "----MedicUploadValidDoctor";
+    let doc_body = build_multipart_body(
+        doc_boundary,
+        None,
+        Some(("salinan-dokter.db", &valid_db_bytes)),
+    );
+    let doc_resp = send_multipart(
+        &app,
+        "/admin/backup/upload",
+        Some(&doc_cookie),
+        Some(&doc_csrf),
+        doc_boundary,
+        doc_body,
+    )
+    .await;
+    assert_eq!(doc_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        doc_resp.headers().get(LOCATION).expect("location"),
+        "/admin/backup?msg=restore_uploaded"
+    );
+    assert_eq!(count_upload_temp_files(&backup_dir), 0);
+
+    // Apply pending restore and verify data restored back to 'Klinik Flashdisk'
+    drop(app);
+    pool.close().await;
+    assert!(apply_pending_restore(&db_path).expect("apply pending restore"));
+    let restored_pool = init_pool(&db_path).await.expect("reopen restored db");
+    let restored_name: String =
+        sqlx::query_scalar("SELECT clinic_name FROM clinic_settings WHERE id = 1;")
+            .fetch_one(&restored_pool)
+            .await
+            .unwrap();
+    assert_eq!(restored_name, "Klinik Flashdisk");
+
+    restored_pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn backup_upload_rejects_bad_extension_non_sqlite_corrupt_and_incomplete_schema() {
+    let dir = make_temp_dir("upload-invalid");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+Validasi&doctor_name=dr.+Val&doctor_sip=SIP-V&address=Jl.+V&phone=0812&thermal_width_mm=80&admin_full_name=Admin+V&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+
+    // Build an incomplete SQLite DB (missing medical_letters)
+    let incomplete_path = dir.join("incomplete.db");
+    let inc_pool = init_pool(&incomplete_path).await.expect("init incomplete");
+    sqlx::query("DROP TABLE medical_letters;")
+        .execute(&inc_pool)
+        .await
+        .unwrap();
+    inc_pool.close().await;
+    let incomplete_bytes = std::fs::read(&incomplete_path).expect("read incomplete db");
+
+    // Valid SQLite magic header followed by corrupted bytes
+    let mut corrupt_sqlite = b"SQLite format 3\0".to_vec();
+    corrupt_sqlite.extend_from_slice(&[0xFF; 4096]);
+
+    let pending_path = PathBuf::from(format!("{}.restore_pending", db_path.display()));
+    let boundary = "----MedicUploadInvalid";
+
+    type UploadFilePart<'a> = (&'a str, &'a [u8]);
+    let cases: [(&str, Option<UploadFilePart<'_>>); 5] = [
+        ("missing file part", None),
+        (
+            "non-.db extension",
+            Some(("backup.txt", b"SQLite format 3\0extra bytes here")),
+        ),
+        (
+            "wrong magic header",
+            Some(("palsu.db", b"ini bukan file database sqlite sama sekali")),
+        ),
+        (
+            "corrupt sqlite payload",
+            Some(("rusak.db", &corrupt_sqlite)),
+        ),
+        (
+            "incomplete schema sqlite",
+            Some(("tidak-lengkap.db", &incomplete_bytes)),
+        ),
+    ];
+
+    for (label, file_part) in cases {
+        let body = build_multipart_body(boundary, Some(&admin_csrf), file_part);
+        let resp = send_multipart(
+            &app,
+            "/admin/backup/upload",
+            Some(&admin_cookie),
+            None,
+            boundary,
+            body,
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "case '{label}' must return 400"
+        );
+        assert!(
+            !pending_path.exists(),
+            "case '{label}' must not create .restore_pending"
+        );
+        assert_eq!(
+            count_upload_temp_files(&backup_dir),
+            0,
+            "case '{label}' must leave 0 .upload.tmp.* files"
+        );
+    }
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn backup_upload_enforces_rbac_and_csrf_without_leaving_temp_files() {
+    let dir = make_temp_dir("upload-rbac");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+RBAC&doctor_name=dr.+R&doctor_sip=SIP-R&address=Jl.+R&phone=0812&thermal_width_mm=80&admin_full_name=Admin+R&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    for (uname, role) in [("resep", "RECEPTIONIST"), ("asisten", "ASSISTANT")] {
+        let body = format!(
+            "_csrf={admin_csrf}&full_name={uname}&username={uname}&role={role}&password=Password123"
+        );
+        assert_eq!(
+            send_form(&app, "/admin/users", Some(&admin_cookie), &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let (resep_cookie, resep_csrf) = login_as(&app, "resep", "Password123").await;
+    let (asst_cookie, asst_csrf) = login_as(&app, "asisten", "Password123").await;
+
+    let valid_name = run_backup_now(&pool, &backup_dir, None)
+        .await
+        .expect("create valid backup");
+    let valid_bytes = std::fs::read(backup_dir.join(&valid_name)).expect("read valid backup");
+
+    let boundary = "----MedicUploadRbac";
+    let pending_path = PathBuf::from(format!("{}.restore_pending", db_path.display()));
+
+    // Assistant & Receptionist -> 403 Forbidden
+    for (cookie, csrf) in [(&resep_cookie, &resep_csrf), (&asst_cookie, &asst_csrf)] {
+        let body = build_multipart_body(boundary, Some(csrf), Some(("valid.db", &valid_bytes)));
+        let resp = send_multipart(
+            &app,
+            "/admin/backup/upload",
+            Some(cookie),
+            None,
+            boundary,
+            body,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!pending_path.exists());
+        assert_eq!(count_upload_temp_files(&backup_dir), 0);
+    }
+
+    // Admin with missing, empty, or invalid CSRF -> 403 Forbidden and no leftover temp files
+    for bad_csrf in [None, Some(""), Some("token-salah")] {
+        for (filename, payload) in [
+            ("valid.db", valid_bytes.as_slice()),
+            ("catatan.txt", b"bukan file db".as_slice()),
+        ] {
+            let body = build_multipart_body(boundary, bad_csrf, Some((filename, payload)));
+            let resp = send_multipart(
+                &app,
+                "/admin/backup/upload",
+                Some(&admin_cookie),
+                None,
+                boundary,
+                body,
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "csrf={bad_csrf:?}, file={filename} must return 403"
+            );
+            assert!(!pending_path.exists());
+            assert_eq!(count_upload_temp_files(&backup_dir), 0);
+        }
+    }
+
+    // backup_file sent BEFORE missing or invalid _csrf (even .txt) must fail CSRF with 403 pre-stream
+    for csrf_after in [None, Some("token-salah")] {
+        for (filename, payload) in [
+            ("catatan.txt", b"bukan file db".as_slice()),
+            ("valid.db", valid_bytes.as_slice()),
+        ] {
+            let body = build_multipart_file_before_csrf(boundary, (filename, payload), csrf_after);
+            let resp = send_multipart(
+                &app,
+                "/admin/backup/upload",
+                Some(&admin_cookie),
+                None,
+                boundary,
+                body,
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "file-before-csrf csrf_after={csrf_after:?}, file={filename} must return 403"
+            );
+            assert!(!pending_path.exists());
+            assert_eq!(count_upload_temp_files(&backup_dir), 0);
+        }
+    }
+
+    // Global 1 MB body limit remains strictly enforced on non-upload routes like /admin/backup/now
+    let oversized_form = format!("_csrf={admin_csrf}&pad={}", "a".repeat(1_150_000));
+    let oversized_resp = send_form(
+        &app,
+        "/admin/backup/now",
+        Some(&admin_cookie),
+        &oversized_form,
+    )
+    .await;
+    assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,217 @@
+{% extends "layouts/base.html" %}
+{% block title %}Riwayat Rekam Medis — {{ patient_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="flex-wrap-gap">
+      <h1 class="page-title">Riwayat Rekam Medis</h1>
+      <span class="badge badge-neutral">Mode Baca Saja</span>
+      <span class="badge {{ badge_class }}">{{ status_label }}</span>
+    </div>
+    <p class="page-subtitle">
+      Tanggal <span class="mono">{{ visit_date_display }}</span>
+      &middot; Antrean <span class="mono text-brand">{{ queue_number }}</span>
+      &middot; Dokter: {{ doctor_name }}
+    </p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-secondary" href="{{ back_url }}">{{ back_label }}</a>
+  </div>
+</div>
+
+{% if has_allergies %}
+<div class="allergy-banner" role="alert">
+  <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+  <div>
+    <p class="allergy-banner-title">PERINGATAN ALERGI OBAT</p>
+    <span>Pasien memiliki alergi terhadap: <strong>{{ allergies }}</strong>.</span>
+  </div>
+</div>
+{% endif %}
+
+<div class="split-8-4">
+  <div class="section-spacer">
+    <section class="card" aria-label="Catatan Klinis SOAP">
+      <div class="card-head">
+        <h2 class="card-title">Catatan Klinis SOAP</h2>
+        {% match soap %}
+        {% when Some with (s) %}
+        <span class="badge badge-neutral mono">Revisi #{{ s.revision_no }}</span>
+        {% when None %}
+        {% endmatch %}
+      </div>
+
+      {% match soap %}
+      {% when Some with (s) %}
+      <p class="cell-sub m-0 mb-3">Dicatat oleh <strong>{{ s.doctor_name }}</strong> &middot; <span class="mono">{{ s.recorded_at_display }}</span></p>
+      <div class="form-stack">
+        <div class="history-item">
+          <p class="vital-tile-label">S &mdash; Subjektif (Keluhan Pasien)</p>
+          <p class="m-0 mt-2" style="white-space:pre-line;">{% if s.subjective.is_empty() %}<span class="text-muted">-</span>{% else %}{{ s.subjective }}{% endif %}</p>
+        </div>
+        <div class="history-item">
+          <p class="vital-tile-label">O &mdash; Objektif (Pemeriksaan Fisik)</p>
+          <p class="m-0 mt-2" style="white-space:pre-line;">{% if s.objective.is_empty() %}<span class="text-muted">-</span>{% else %}{{ s.objective }}{% endif %}</p>
+        </div>
+        <div class="history-item">
+          <p class="vital-tile-label">A &mdash; Asesmen / Diagnosa Kerja</p>
+          <p class="m-0 mt-2">
+            <strong>{{ s.assessment }}</strong>
+            {% if !s.icd10_code.is_empty() %}
+            <span class="badge badge-info mono" style="margin-left:6px;">ICD-10: {{ s.icd10_code }}</span>
+            {% endif %}
+          </p>
+        </div>
+        <div class="history-item">
+          <p class="vital-tile-label">P &mdash; Plan / Edukasi Pasien</p>
+          <p class="m-0 mt-2" style="white-space:pre-line;">{% if s.plan.is_empty() %}<span class="text-muted">-</span>{% else %}{{ s.plan }}{% endif %}</p>
+        </div>
+      </div>
+      {% when None %}
+      <p class="text-muted m-0">Belum ada catatan pemeriksaan dokter (SOAP) pada kunjungan ini.</p>
+      {% endmatch %}
+    </section>
+
+    <section class="table-card" aria-label="Tindakan dan Jasa Medis">
+      <div class="table-card-head">
+        <h2 class="card-title-sm">Tindakan &amp; Jasa Medis</h2>
+      </div>
+      {% if services.is_empty() %}
+      <div class="card card-compact" style="border:0;">
+        <p class="text-muted m-0">Tidak ada tindakan atau jasa medis yang tercatat pada kunjungan ini.</p>
+      </div>
+      {% else %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Nama Tindakan / Jasa</th>
+              <th scope="col" class="text-right">Tarif</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for svc in services %}
+            <tr>
+              <td>{{ svc.name }}</td>
+              <td class="mono text-right">{{ svc.price_label }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="table-card" aria-label="Resep Obat">
+      <div class="table-card-head">
+        <h2 class="card-title-sm">Resep Obat</h2>
+        {% match rx_status_label %}
+        {% when Some with (rx_st) %}
+        <span class="badge badge-info">{{ rx_st }}</span>
+        {% when None %}
+        {% endmatch %}
+      </div>
+      {% if rx_items.is_empty() %}
+      <div class="card card-compact" style="border:0;">
+        <p class="text-muted m-0">Tidak ada resep obat pada kunjungan ini.</p>
+      </div>
+      {% else %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Nama Obat</th>
+              <th scope="col">Jumlah</th>
+              <th scope="col">Aturan Pakai</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rx in rx_items %}
+            <tr>
+              <td><span class="cell-title">{{ rx.medicine_name }}</span></td>
+              <td class="mono">{{ rx.qty_unit }}</td>
+              <td>{% if rx.dosage_instruction.is_empty() %}<span class="text-muted">-</span>{% else %}{{ rx.dosage_instruction }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+
+    {% if is_paid || !letters.is_empty() %}
+    <section class="card card-compact" aria-label="Dokumen Kunjungan">
+      <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
+        <h2 class="card-title-sm">Dokumen &amp; Cetak Kunjungan</h2>
+      </div>
+      <div class="quick-actions">
+        {% if is_paid %}
+        <a class="btn btn-secondary" href="/billing/{{ visit_id }}/receipt">Cetak Struk Pembayaran</a>
+        {% endif %}
+        {% for l in letters %}
+        <a class="btn btn-secondary" href="/letters/{{ l.id }}/print">Cetak {{ l.type_label }} ({{ l.letter_number }})</a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="sticky-aside" aria-label="Identitas pasien dan tanda vital">
+    {% if !has_allergies %}
+    <section class="card card-compact">
+      <h2 class="card-title-sm">Status Alergi</h2>
+      <p class="text-muted m-0 mt-2">Tidak ada alergi yang tercatat untuk pasien ini.</p>
+    </section>
+    {% endif %}
+
+    <section class="card card-compact">
+      <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
+        <div>
+          <h2 class="card-title-sm"><a href="/patients/{{ patient_id }}" style="color:inherit;">{{ patient_name }}</a> {{ gender_age }}</h2>
+          <p class="cell-sub mono m-0">{{ rm_number }} &middot; Gol. Darah: {{ blood_type_label }}</p>
+        </div>
+      </div>
+
+      {% if !vitals_meta_label.is_empty() %}
+      <p class="cell-sub m-0 mb-2">{{ vitals_meta_label }}</p>
+      {% endif %}
+
+      {% match vitals_summary %}
+      {% when Some with (v) %}
+      <div class="vitals-grid-2">
+        <div class="vital-tile">
+          <p class="vital-tile-label">Tekanan Darah</p>
+          <p class="vital-tile-val">{{ v.bp }}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">Suhu Tubuh</p>
+          <p class="vital-tile-val{% if v.temp_is_fever %} is-fever{% endif %}">{{ v.temperature }}{% if v.temp_is_fever %} <span class="badge badge-danger" style="margin-left:4px;">Demam</span>{% endif %}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">Nadi / Napas</p>
+          <p class="vital-tile-val">{{ v.hr_rr }}</p>
+        </div>
+        <div class="vital-tile">
+          <p class="vital-tile-label">BB / TB</p>
+          <p class="vital-tile-val">{{ v.weight_height }}</p>
+        </div>
+      </div>
+      {% if v.spo2 != "-" %}
+      <p class="cell-sub mono m-0 mt-2"><strong>SpO2:</strong> {{ v.spo2 }}</p>
+      {% endif %}
+      {% if !chief_complaint.is_empty() %}
+      <p class="cell-sub m-0 mt-3"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+      {% endif %}
+      {% if !v.notes.is_empty() %}
+      <p class="cell-sub m-0 mt-2"><strong>Catatan asisten:</strong> {{ v.notes }}</p>
+      {% endif %}
+      {% when None %}
+      <p class="text-muted m-0">Belum ada data tanda vital yang dicatat pada kunjungan ini.</p>
+      {% if !chief_complaint.is_empty() %}
+      <p class="cell-sub m-0 mt-2"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+      {% endif %}
+      {% endmatch %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

@@ -14,7 +14,7 @@
 </tr>
 {% else %}
 {% for p in patients %}
-<tr>
+<tr data-patient-row>
   <td><span class="mono text-brand" style="font-weight:600;">{{ p.rm_number }}</span></td>
   <td>
     <div class="flex-wrap-gap">
@@ -30,8 +30,11 @@
     {% if !p.nik.is_empty() %}
     <div class="cell-sub mono">NIK: {{ p.nik }}</div>
     {% endif %}
+    {% if !p.phone.is_empty() %}
+    <div class="cell-sub mono col-tablet-only">{{ p.phone }}</div>
+    {% endif %}
   </td>
-  <td>
+  <td class="col-tablet-hide">
     <div class="mono" style="font-size:.8125rem;">{% if p.phone.is_empty() %}-{% else %}{{ p.phone }}{% endif %}</div>
     {% if !p.address.is_empty() %}
     <div class="cell-sub">{{ p.address }}</div>

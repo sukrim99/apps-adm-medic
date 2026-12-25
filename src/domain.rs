@@ -104,6 +104,13 @@ impl Role {
         }
     }
 
+    pub fn can_view_emr_history(self) -> bool {
+        match self {
+            Role::Admin | Role::Doctor | Role::Assistant => true,
+            Role::Receptionist => false,
+        }
+    }
+
     pub fn can_manage_pharmacy(self) -> bool {
         match self {
             Role::Admin | Role::Doctor | Role::Assistant => true,
@@ -228,7 +235,7 @@ impl VisitStatus {
         match self {
             VisitStatus::Registered => "badge-info",
             VisitStatus::VitalsDone => "badge-brand",
-            VisitStatus::Examined => "badge-warning",
+            VisitStatus::Examined => "badge-info",
             VisitStatus::Dispensed => "badge-warning",
             VisitStatus::Paid => "badge-success",
             VisitStatus::Cancelled => "badge-danger",
@@ -640,6 +647,7 @@ mod tests {
             assert!(role.can_register_patient());
             assert!(role.can_input_vitals());
             assert!(role.can_write_emr());
+            assert!(role.can_view_emr_history());
             assert!(role.can_manage_pharmacy());
             assert!(role.can_view_pharmacy());
             assert!(role.can_dispense_medicine());
@@ -658,6 +666,7 @@ mod tests {
         assert!(Role::Assistant.can_register_patient());
         assert!(Role::Assistant.can_input_vitals());
         assert!(!Role::Assistant.can_write_emr());
+        assert!(Role::Assistant.can_view_emr_history());
         assert!(Role::Assistant.can_manage_pharmacy());
         assert!(Role::Assistant.can_view_pharmacy());
         assert!(Role::Assistant.can_dispense_medicine());
@@ -674,6 +683,7 @@ mod tests {
         assert!(Role::Receptionist.can_register_patient());
         assert!(!Role::Receptionist.can_input_vitals());
         assert!(!Role::Receptionist.can_write_emr());
+        assert!(!Role::Receptionist.can_view_emr_history());
         assert!(!Role::Receptionist.can_manage_pharmacy());
         assert!(!Role::Receptionist.can_view_pharmacy());
         assert!(!Role::Receptionist.can_dispense_medicine());
@@ -708,6 +718,12 @@ mod tests {
         );
         assert_eq!(VisitStatus::parse("paid"), Some(VisitStatus::Paid));
         assert_eq!(VisitStatus::parse("UNKNOWN"), None);
+        assert_eq!(VisitStatus::Examined.badge_class(), "badge-info");
+        assert_eq!(VisitStatus::Dispensed.badge_class(), "badge-warning");
+        assert_ne!(
+            VisitStatus::Examined.badge_class(),
+            VisitStatus::Dispensed.badge_class()
+        );
         assert_eq!(VisitStatus::Paid.badge_class(), "badge-success");
         assert_eq!(VisitStatus::Cancelled.badge_class(), "badge-danger");
     }

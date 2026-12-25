@@ -5,7 +5,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::domain::{
-    format_date_short_id, format_rupiah, today_wib, today_wib_plus_days, MedicineId, Role,
+    format_date_short_id, format_rupiah, format_time_wib, today_wib, today_wib_plus_days,
+    MedicineId, Role,
 };
 use crate::error::AppError;
 use crate::modules::pharmacy_stock::{dispense, repo};
@@ -476,7 +477,7 @@ async fn render_detail(
             let (status_label, badge_class) = if b.qty_remaining == 0 {
                 ("Habis", "badge-neutral")
             } else if b.expiry_date < today {
-                ("Kedaluwarsa", "badge-danger")
+                ("ED", "badge-danger")
             } else if b.expiry_date <= cutoff {
                 ("Segera ED", "badge-warning")
             } else {
@@ -485,7 +486,7 @@ async fn render_detail(
             BatchView {
                 id: b.id,
                 batch_number: b.batch_number,
-                expiry_date: b.expiry_date,
+                expiry_date: format_date_short_id(&b.expiry_date),
                 buy_price_label: format_rupiah(b.buy_price),
                 qty_initial: b.qty_initial,
                 qty_remaining: b.qty_remaining,
@@ -498,17 +499,26 @@ async fn render_detail(
     let movements = repo::list_movements_for_medicine(&state.pool, medicine_id)
         .await?
         .into_iter()
-        .map(|m| MovementView {
-            created_at: m.created_at,
-            batch_number: m.batch_number.unwrap_or_else(|| "-".to_string()),
-            type_label: movement_label(&m.movement_type),
-            qty_delta_label: if m.qty_delta > 0 {
-                format!("+{}", m.qty_delta)
+        .map(|m| {
+            let date_part = format_date_short_id(&m.created_at);
+            let time_part = format_time_wib(&m.created_at);
+            let created_at = if time_part != "-" {
+                format!("{date_part} {time_part}")
             } else {
-                m.qty_delta.to_string()
-            },
-            reason: m.reason,
-            actor_name: m.actor_name,
+                date_part
+            };
+            MovementView {
+                created_at,
+                batch_number: m.batch_number.unwrap_or_else(|| "-".to_string()),
+                type_label: movement_label(&m.movement_type),
+                qty_delta_label: if m.qty_delta > 0 {
+                    format!("+{}", m.qty_delta)
+                } else {
+                    m.qty_delta.to_string()
+                },
+                reason: m.reason,
+                actor_name: m.actor_name,
+            }
         })
         .collect();
 

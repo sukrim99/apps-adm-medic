@@ -120,7 +120,7 @@
             {% else %}
             <div class="quick-actions" style="justify-content:flex-end;">
               <button type="button" class="btn btn-secondary btn-sm" data-reset-user data-id="{{ u.id }}" data-name="{{ u.full_name }}" aria-controls="reset-password-panel" aria-label="Atur ulang kata sandi {{ u.full_name }}">Atur Ulang Sandi</button>
-              <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form">
+              <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form"{% if u.is_active %} data-confirm="Nonaktifkan akun {{ u.full_name }}? Sesi staf yang sedang aktif akan langsung berakhir."{% endif %}>
                 <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
                 {% if u.is_active %}
                 <button type="submit" class="btn btn-secondary btn-sm" aria-label="Nonaktifkan akun {{ u.full_name }}">Nonaktifkan</button>

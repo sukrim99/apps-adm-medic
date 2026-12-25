@@ -1,16 +1,18 @@
 use askama::Template;
-use axum::extract::{Path, RawForm, State};
+use axum::extract::{Path, Query, RawForm, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 
 use crate::domain::{
     format_date_short_id, format_gender_age, format_rupiah, format_time_wib, today_wib, PatientId,
-    Role, VisitId, VisitStatus,
+    PrescriptionStatus, Role, VisitId, VisitStatus,
 };
 use crate::error::AppError;
+use crate::modules::billing_print::letters;
 use crate::modules::emr_rx::repo::{
     self, parse_custom_service_rows, parse_rx_rows, parse_tariff_ids, CustomServiceInput,
-    EmrSaveInput, EmrVisitDetailRow,
+    EmrSaveInput, EmrVisitDetailRow, PriorVisitRow,
 };
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::csrf::verify_csrf;
@@ -71,9 +73,81 @@ struct ExistingRxItemView {
 }
 
 struct PriorVisitView {
+    visit_id: i64,
     visit_date: String,
+    doctor_name: String,
     assessment: String,
+    icd10_code: String,
+    subjective: String,
+    objective: String,
     plan: String,
+    vitals_line: String,
+    rx_lines: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EmrHistoryQuery {
+    from: Option<String>,
+    from_visit: Option<String>,
+}
+
+struct HistoryServiceItemView {
+    name: String,
+    price_label: String,
+}
+
+struct HistoryRxItemView {
+    medicine_name: String,
+    qty_unit: String,
+    dosage_instruction: String,
+}
+
+struct HistoryLetterLinkView {
+    id: i64,
+    letter_number: String,
+    type_label: &'static str,
+}
+
+struct HistorySoapView {
+    revision_no: i64,
+    doctor_name: String,
+    recorded_at_display: String,
+    subjective: String,
+    objective: String,
+    assessment: String,
+    icd10_code: String,
+    plan: String,
+}
+
+#[derive(Template)]
+#[template(path = "emr/history_detail.html")]
+struct EmrHistoryDetailTemplate {
+    shell: ShellContext,
+    flash_message: Option<FlashMessage>,
+    visit_id: i64,
+    patient_id: i64,
+    rm_number: String,
+    patient_name: String,
+    gender_age: String,
+    blood_type_label: String,
+    has_allergies: bool,
+    allergies: String,
+    visit_date_display: String,
+    queue_number: String,
+    status_label: &'static str,
+    badge_class: &'static str,
+    chief_complaint: String,
+    doctor_name: String,
+    vitals_meta_label: String,
+    vitals_summary: Option<VitalsSnapshotView>,
+    soap: Option<HistorySoapView>,
+    services: Vec<HistoryServiceItemView>,
+    rx_status_label: Option<&'static str>,
+    rx_items: Vec<HistoryRxItemView>,
+    is_paid: bool,
+    letters: Vec<HistoryLetterLinkView>,
+    back_url: String,
+    back_label: &'static str,
 }
 
 #[derive(Template)]
@@ -173,9 +247,9 @@ fn build_vitals_snapshot(detail: &EmrVisitDetailRow) -> Option<VitalsSnapshotVie
         .map(|v| format!("{v}%"))
         .unwrap_or_else(|| "-".to_string());
     let weight_height = match (detail.weight_kg, detail.height_cm) {
-        (Some(w), Some(h)) => format!("{w:.0} kg / {h:.0} cm"),
-        (Some(w), None) => format!("{w:.1} kg"),
-        (None, Some(h)) => format!("{h:.0} cm"),
+        (Some(w), Some(h)) => format!("{w:.1} kg / {h:.0} cm"),
+        (Some(w), None) => format!("{w:.1} kg / - cm"),
+        (None, Some(h)) => format!("- kg / {h:.0} cm"),
         (None, None) => "-".to_string(),
     };
     Some(VitalsSnapshotView {
@@ -372,14 +446,42 @@ async fn render_detail_response(
         .map(|t| TariffPresetView { name: t.name })
         .collect();
 
-    let history = history_rows
-        .into_iter()
-        .map(|h| PriorVisitView {
+    let mut history = Vec::with_capacity(history_rows.len());
+    for h in history_rows {
+        let rx_rows = repo::list_rx_items_with_medicine(&state.pool, VisitId(h.visit_id)).await?;
+        let rx_lines = rx_rows
+            .into_iter()
+            .map(|r| {
+                let dosage = r.dosage_instruction.trim();
+                if dosage.is_empty() {
+                    format!("{} ({} {})", r.medicine_name, r.qty, r.unit)
+                } else {
+                    format!("{} ({} {}) — {dosage}", r.medicine_name, r.qty, r.unit)
+                }
+            })
+            .collect();
+        let vitals_line = format_vitals_inline(&h);
+        let doctor_name = h
+            .doctor_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "-".to_string());
+        let assessment = h
+            .assessment
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Pemeriksaan vital (belum ada SOAP)".to_string());
+        history.push(PriorVisitView {
+            visit_id: h.visit_id,
             visit_date: format_date_short_id(&h.visit_date),
-            assessment: h.assessment,
-            plan: h.plan,
-        })
-        .collect();
+            doctor_name,
+            assessment,
+            icd10_code: h.icd10_code.unwrap_or_default(),
+            subjective: h.subjective.unwrap_or_default(),
+            objective: h.objective.unwrap_or_default(),
+            plan: h.plan.unwrap_or_default(),
+            vitals_line,
+            rx_lines,
+        });
+    }
 
     let today = today_wib();
     let gender_age = format_gender_age(&detail.gender, &detail.birth_date, &today);
@@ -486,6 +588,215 @@ pub async fn emr_detail_page(
 ) -> Result<Response, AppError> {
     require_role(&user, &[Role::Admin, Role::Doctor])?;
     render_detail_response(&state, &user, VisitId(visit_id), None, None, StatusCode::OK).await
+}
+
+fn format_vitals_inline(row: &PriorVisitRow) -> String {
+    let mut parts = Vec::new();
+    match (row.systolic_mmhg, row.diastolic_mmhg) {
+        (Some(sys), Some(dia)) => parts.push(format!("TD {sys}/{dia} mmHg")),
+        (Some(sys), None) => parts.push(format!("TD {sys} mmHg")),
+        (None, Some(dia)) => parts.push(format!("TD {dia} mmHg")),
+        (None, None) => {}
+    }
+    if let Some(temp) = row.temperature_c {
+        parts.push(format!("Suhu {temp:.1} °C"));
+    }
+    if let Some(hr) = row.heart_rate_bpm {
+        parts.push(format!("Nadi {hr} x/mnt"));
+    }
+    if let Some(rr) = row.respiratory_rate {
+        parts.push(format!("RR {rr} x/mnt"));
+    }
+    if let Some(spo2) = row.spo2_pct {
+        parts.push(format!("SpO2 {spo2}%"));
+    }
+    if let Some(w) = row.weight_kg {
+        parts.push(format!("BB {w:.1} kg"));
+    }
+    if let Some(h) = row.height_cm {
+        parts.push(format!("TB {h:.0} cm"));
+    }
+    parts.join(" · ")
+}
+
+fn resolve_history_navigation(
+    from: Option<&str>,
+    from_visit_raw: Option<&str>,
+    patient_id: i64,
+    role: Role,
+) -> (String, &'static str, &'static str) {
+    let from_norm = from.map(str::trim).unwrap_or("");
+    let effective_from = if from_norm == "emr" && !role.can_write_emr() {
+        ""
+    } else {
+        from_norm
+    };
+    let from_visit = from_visit_raw
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&id| id > 0);
+    let active_nav = match effective_from {
+        "vitals" => "vitals",
+        "emr" => "emr",
+        _ => "patients",
+    };
+    let (back_url, back_label) = match (effective_from, from_visit) {
+        ("vitals", Some(vid)) => (format!("/vitals/{vid}"), "Kembali ke Pemeriksaan Awal"),
+        ("emr", Some(vid)) => (format!("/emr/{vid}"), "Kembali ke Ruang Dokter"),
+        _ => (
+            format!("/patients/{patient_id}"),
+            "Kembali ke Profil Pasien",
+        ),
+    };
+    (back_url, back_label, active_nav)
+}
+
+pub async fn emr_history_detail(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(visit_id): Path<i64>,
+    Query(query): Query<EmrHistoryQuery>,
+) -> Result<Response, AppError> {
+    require_role(&user, &[Role::Admin, Role::Doctor, Role::Assistant])?;
+
+    let visit_id = VisitId(visit_id);
+    let detail = repo::get_emr_visit_detail(&state.pool, visit_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Data kunjungan tidak ditemukan.".to_string()))?;
+    let status = VisitStatus::parse(&detail.status)
+        .ok_or_else(|| AppError::Internal("Status kunjungan tidak dikenali.".to_string()))?;
+
+    let clinic_name = load_clinic_name(&state.pool).await?;
+    let latest_soap = repo::get_latest_soap(&state.pool, visit_id).await?;
+    let service_rows = repo::list_existing_service_items(&state.pool, visit_id).await?;
+    let rx_status_raw = repo::get_prescription_status(&state.pool, visit_id).await?;
+    let rx_rows = repo::list_rx_items_with_medicine(&state.pool, visit_id).await?;
+    let letter_rows = letters::list_letters_for_visit(&state.pool, visit_id).await?;
+
+    let soap = latest_soap.map(|s| {
+        let doc = s
+            .doctor_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "-".to_string());
+        let recorded_at_display = format!(
+            "{} · {}",
+            format_date_short_id(&s.created_at),
+            format_time_wib(&s.created_at)
+        );
+        HistorySoapView {
+            revision_no: s.revision_no,
+            doctor_name: doc,
+            recorded_at_display,
+            subjective: s.subjective,
+            objective: s.objective,
+            assessment: s.assessment,
+            icd10_code: s.icd10_code,
+            plan: s.plan,
+        }
+    });
+
+    let doctor_name = soap
+        .as_ref()
+        .map(|s| s.doctor_name.clone())
+        .filter(|n| n != "-")
+        .or_else(|| {
+            detail
+                .visit_doctor_name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+        })
+        .unwrap_or_else(|| "-".to_string());
+
+    let services = service_rows
+        .into_iter()
+        .map(|s| HistoryServiceItemView {
+            name: s.item_name,
+            price_label: format_rupiah(s.unit_price),
+        })
+        .collect();
+
+    let rx_status_label = match rx_status_raw.as_deref() {
+        Some(raw) => {
+            let parsed = PrescriptionStatus::parse(raw)
+                .ok_or_else(|| AppError::Internal("Status resep tidak dikenali.".to_string()))?;
+            Some(parsed.display_id())
+        }
+        None => None,
+    };
+
+    let rx_items = rx_rows
+        .into_iter()
+        .map(|r| HistoryRxItemView {
+            medicine_name: r.medicine_name,
+            qty_unit: format!("{} {}", r.qty, r.unit),
+            dosage_instruction: r.dosage_instruction,
+        })
+        .collect();
+
+    let letters = letter_rows
+        .into_iter()
+        .map(|l| HistoryLetterLinkView {
+            id: l.id,
+            letter_number: l.letter_number,
+            type_label: l.type_label,
+        })
+        .collect();
+
+    let today = today_wib();
+    let gender_age = format_gender_age(&detail.gender, &detail.birth_date, &today);
+    let blood_type_label = if detail.blood_type.trim().is_empty() {
+        "-".to_string()
+    } else {
+        detail.blood_type.clone()
+    };
+    let vitals_meta_label = match (
+        detail.vitals_recorder_name.as_deref(),
+        detail.vitals_recorded_at.as_deref(),
+    ) {
+        (Some(name), Some(ts)) => format!(
+            "Pemeriksaan awal dicatat oleh {name} pukul {}",
+            format_time_wib(ts)
+        ),
+        _ => format!("Kunjungan {}", format_date_short_id(&detail.visit_date)),
+    };
+    let has_allergies = !detail.allergies.trim().is_empty();
+    let vitals_summary = build_vitals_snapshot(&detail);
+    let visit_date_display = format_date_short_id(&detail.visit_date);
+    let (back_url, back_label, active_nav) = resolve_history_navigation(
+        query.from.as_deref(),
+        query.from_visit.as_deref(),
+        detail.patient_id,
+        user.role,
+    );
+
+    Ok(HtmlTemplate(EmrHistoryDetailTemplate {
+        shell: ShellContext::from_user(clinic_name, &user, active_nav),
+        flash_message: None,
+        visit_id: detail.visit_id,
+        patient_id: detail.patient_id,
+        rm_number: detail.rm_number,
+        patient_name: detail.patient_name,
+        gender_age,
+        blood_type_label,
+        has_allergies,
+        allergies: detail.allergies,
+        visit_date_display,
+        queue_number: detail.queue_number,
+        status_label: status.display_id(),
+        badge_class: status.badge_class(),
+        chief_complaint: detail.chief_complaint,
+        doctor_name,
+        vitals_meta_label,
+        vitals_summary,
+        soap,
+        services,
+        rx_status_label,
+        rx_items,
+        is_paid: status == VisitStatus::Paid,
+        letters,
+        back_url,
+        back_label,
+    })
+    .into_response())
 }
 
 pub async fn emr_submit(
@@ -606,5 +917,150 @@ pub async fn emr_submit(
             .await
         }
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_detail(weight_kg: Option<f64>, height_cm: Option<f64>) -> EmrVisitDetailRow {
+        EmrVisitDetailRow {
+            visit_id: 1,
+            queue_number: "A-001".to_string(),
+            visit_date: "2026-12-25".to_string(),
+            status: "VITALS_DONE".to_string(),
+            chief_complaint: String::new(),
+            patient_id: 1,
+            rm_number: "RM-000001".to_string(),
+            patient_name: "Pasien Uji".to_string(),
+            birth_date: "1990-01-01".to_string(),
+            gender: "L".to_string(),
+            blood_type: "O".to_string(),
+            allergies: String::new(),
+            has_vitals: 1,
+            systolic_mmhg: Some(120),
+            diastolic_mmhg: Some(80),
+            heart_rate_bpm: Some(78),
+            temperature_c: Some(36.7),
+            respiratory_rate: Some(18),
+            weight_kg,
+            height_cm,
+            spo2_pct: Some(98),
+            vitals_notes: None,
+            vitals_recorded_at: None,
+            vitals_recorder_name: None,
+            visit_doctor_name: None,
+        }
+    }
+
+    #[test]
+    fn formats_weight_and_height_consistently() {
+        let both = build_vitals_snapshot(&sample_detail(Some(60.5), Some(170.0))).unwrap();
+        assert_eq!(both.weight_height, "60.5 kg / 170 cm");
+
+        let only_w = build_vitals_snapshot(&sample_detail(Some(60.5), None)).unwrap();
+        assert_eq!(only_w.weight_height, "60.5 kg / - cm");
+
+        let only_h = build_vitals_snapshot(&sample_detail(None, Some(165.0))).unwrap();
+        assert_eq!(only_h.weight_height, "- kg / 165 cm");
+
+        let neither = build_vitals_snapshot(&sample_detail(None, None)).unwrap();
+        assert_eq!(neither.weight_height, "-");
+    }
+
+    #[test]
+    fn formats_inline_vitals_summary() {
+        let row = PriorVisitRow {
+            visit_id: 1,
+            visit_date: "2026-12-20".to_string(),
+            doctor_name: None,
+            subjective: None,
+            objective: None,
+            assessment: None,
+            icd10_code: None,
+            plan: None,
+            systolic_mmhg: Some(120),
+            diastolic_mmhg: Some(80),
+            heart_rate_bpm: None,
+            temperature_c: Some(36.8),
+            respiratory_rate: None,
+            weight_kg: Some(60.0),
+            height_cm: None,
+            spo2_pct: None,
+        };
+        assert_eq!(
+            format_vitals_inline(&row),
+            "TD 120/80 mmHg · Suhu 36.8 °C · BB 60.0 kg"
+        );
+
+        let empty = PriorVisitRow {
+            systolic_mmhg: None,
+            diastolic_mmhg: None,
+            temperature_c: None,
+            weight_kg: None,
+            ..row
+        };
+        assert_eq!(format_vitals_inline(&empty), "");
+    }
+
+    #[test]
+    fn resolves_history_navigation_and_blocks_invalid_from_visit() {
+        assert_eq!(
+            resolve_history_navigation(Some("vitals"), Some("12"), 7, Role::Assistant),
+            (
+                "/vitals/12".to_string(),
+                "Kembali ke Pemeriksaan Awal",
+                "vitals"
+            )
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("emr"), Some("15"), 7, Role::Doctor),
+            ("/emr/15".to_string(), "Kembali ke Ruang Dokter", "emr")
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("emr"), Some("15"), 7, Role::Admin),
+            ("/emr/15".to_string(), "Kembali ke Ruang Dokter", "emr")
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("emr"), Some("15"), 7, Role::Assistant),
+            (
+                "/patients/7".to_string(),
+                "Kembali ke Profil Pasien",
+                "patients"
+            )
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("vitals"), Some("0"), 7, Role::Doctor),
+            (
+                "/patients/7".to_string(),
+                "Kembali ke Profil Pasien",
+                "vitals"
+            )
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("vitals"), Some("-3"), 7, Role::Doctor),
+            (
+                "/patients/7".to_string(),
+                "Kembali ke Profil Pasien",
+                "vitals"
+            )
+        );
+        assert_eq!(
+            resolve_history_navigation(Some("https://evil.test"), Some("9"), 7, Role::Doctor),
+            (
+                "/patients/7".to_string(),
+                "Kembali ke Profil Pasien",
+                "patients"
+            )
+        );
+        assert_eq!(
+            resolve_history_navigation(None, None, 7, Role::Doctor),
+            (
+                "/patients/7".to_string(),
+                "Kembali ke Profil Pasien",
+                "patients"
+            )
+        );
     }
 }

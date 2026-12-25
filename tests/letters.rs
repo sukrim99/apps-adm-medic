@@ -228,6 +228,7 @@ async fn doctor_issues_all_three_letter_types_sequentially_and_audits_without_ph
     let form_html = read_body(form_resp).await;
     assert!(form_html.contains("Budi Santoso Rahasia"));
     assert!(form_html.contains("RM-000101"));
+    assert!(form_html.contains("15 Mei 1990"));
 
     // 1. Sick leave -> SKD/YYYY/MM/001
     let day2 = today_wib_plus_days(1);
@@ -486,9 +487,14 @@ async fn all_four_roles_can_print_a4_and_a5_with_clinic_header_and_doctor_sip() 
             assert!(html.contains("dr. Hendra Kusuma"));
             assert!(html.contains("SIP-445/2026/DKI"));
             assert!(html.contains("Budi Santoso Rahasia"));
+            assert!(html.contains("15 Mei 1990"));
+            assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(&today)));
+            assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(&tomorrow)));
             assert!(html.contains("print-letter"));
             if expect_a4 {
                 assert!(html.contains("print-a4"));
+            } else {
+                assert!(html.contains("print-a5"));
             }
         }
     }

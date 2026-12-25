@@ -348,7 +348,8 @@ async fn reports_page_filters_dates_and_shows_breakdowns_for_admin() {
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(body).unwrap();
 
-    // Visit rows & out-of-range exclusion
+    // Visit rows & out-of-range exclusion (Indonesian short dates on HTML)
+    assert!(html.contains("10 Jan 2026"));
     assert!(html.contains("Budi Santoso"));
     assert!(html.contains("Candra Wijaya"));
     assert!(html.contains("Dibatalkan"));
@@ -369,6 +370,12 @@ async fn reports_page_filters_dates_and_shows_breakdowns_for_admin() {
     assert!(html.contains("Paracetamol 500mg"));
     assert!(html.contains("B-EXP-01"));
     assert!(html.contains("B-SOON-01"));
+    assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(
+        &today_wib_plus_days(-10)
+    )));
+    assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(
+        &today_wib_plus_days(20)
+    )));
     assert!(html.contains("Kedaluwarsa"));
     assert!(html.contains("Segera Kedaluwarsa"));
     assert!(!html.contains("B-SAFE-01"));
@@ -472,6 +479,7 @@ async fn export_csv_contains_expected_headers_values_and_neutralizes_formulas() 
     );
     let visits_csv = String::from_utf8(bytes).unwrap();
     assert!(visits_csv.starts_with("Tanggal,No. Antrean,No. RM,Nama Pasien,Status"));
+    assert!(visits_csv.contains("2026-01-10,A-001,RM-0001,Budi Santoso"));
     assert!(visits_csv.contains("Budi Santoso"));
     assert!(visits_csv.contains("'=SUM(1+1) Ani"));
     assert!(!visits_csv.contains(",=SUM(1+1) Ani"));
@@ -603,4 +611,94 @@ async fn export_rbac_and_invalid_dates_are_enforced() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reports_page_shows_discount_reconciliation_only_when_discount_positive() {
+    let (app, pool, admin_id) = setup().await;
+    seed_report_data(&pool, admin_id).await;
+    let admin_cookie = login(&app, "admin").await;
+
+    // Jan 2026 has INV-20260110-001 with discount_amount = 5000
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let jan_html = String::from_utf8(body).unwrap();
+    assert!(jan_html.contains("Potongan Diskon"));
+    assert!(jan_html.contains("-Rp 5.000"));
+
+    // Feb 2026 has INV-20260205-001 with discount_amount = 0
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-02-01&end=2026-02-28",
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let feb_html = String::from_utf8(body).unwrap();
+    assert!(!feb_html.contains("Potongan Diskon"));
+}
+
+#[tokio::test]
+async fn reports_page_shows_cancelled_visit_counts_and_daily_recap_note() {
+    let (app, pool, admin_id) = setup().await;
+    seed_report_data(&pool, admin_id).await;
+    let admin_cookie = login(&app, "admin").await;
+
+    // Jan 2026 has 3 PAID visits and 1 CANCELLED visit
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("3 selesai"));
+    assert!(html.contains("1 batal"));
+    assert!(html.contains("(tidak termasuk batal)"));
+}
+
+#[tokio::test]
+async fn reports_page_shows_role_specific_primary_export_labels() {
+    let (app, pool, admin_id) = setup().await;
+    seed_report_data(&pool, admin_id).await;
+
+    let admin_cookie = login(&app, "admin").await;
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let admin_html = String::from_utf8(body).unwrap();
+    assert!(admin_html.contains("Ekspor Pendapatan"));
+
+    let resep_cookie = login(&app, "resep").await;
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &resep_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let resep_html = String::from_utf8(body).unwrap();
+    assert!(resep_html.contains("Ekspor Pendapatan"));
+
+    let asisten_cookie = login(&app, "asisten").await;
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &asisten_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let asisten_html = String::from_utf8(body).unwrap();
+    assert!(asisten_html.contains("Ekspor Stok"));
+    assert!(!asisten_html.contains("Ekspor Pendapatan"));
 }

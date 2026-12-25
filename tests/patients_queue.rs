@@ -330,3 +330,83 @@ async fn patient_detail_shows_reprint_links_for_paid_visit_and_letter() {
         "expected letter reprint link when medical letter exists"
     );
 }
+
+#[tokio::test]
+async fn paid_patient_can_register_second_visit_same_day() {
+    let (app, pool) = setup().await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+
+    let created = post_form(
+        &app,
+        "/patients",
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&full_name=Budi+Ulang&birth_date=1991-06-10&gender=L"),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+
+    // First visit today -> active in queue
+    let first_visit = post_form(
+        &app,
+        "/visits",
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&patient_id=1&chief_complaint=Kunjungan+pagi"),
+    )
+    .await;
+    assert_eq!(first_visit.status(), StatusCode::SEE_OTHER);
+
+    let (st_active, rows_active) =
+        get_text(&app, "/patients/search?q=Budi+Ulang", &resep_cookie).await;
+    assert_eq!(st_active, StatusCode::OK);
+    assert!(
+        rows_active.contains("Sudah di Antrean A-001"),
+        "active visit should show Sudah di Antrean"
+    );
+
+    // Complete payment on visit 1 -> PAID
+    sqlx::query("UPDATE visits SET status = 'PAID' WHERE id = 1;")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Patient with PAID visit today must show "Daftarkan Kunjungan", not "Sudah di Antrean"
+    let (st_paid, rows_paid) = get_text(&app, "/patients/search?q=Budi+Ulang", &resep_cookie).await;
+    assert_eq!(st_paid, StatusCode::OK);
+    assert!(
+        rows_paid.contains("Daftarkan Kunjungan"),
+        "paid patient should show Daftarkan Kunjungan button"
+    );
+    assert!(
+        !rows_paid.contains("Sudah di Antrean"),
+        "paid patient must not be blocked as Sudah di Antrean"
+    );
+
+    // Register second visit on the same day -> succeeds with A-002
+    let second_visit = post_form(
+        &app,
+        "/visits",
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&patient_id=1&chief_complaint=Kontrol+sore"),
+    )
+    .await;
+    assert_eq!(second_visit.status(), StatusCode::SEE_OTHER);
+
+    let visits: Vec<(String, String)> = sqlx::query_as(
+        "SELECT queue_number, status FROM visits WHERE patient_id = 1 ORDER BY id ASC;",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        visits,
+        vec![
+            ("A-001".to_string(), "PAID".to_string()),
+            ("A-002".to_string(), "REGISTERED".to_string()),
+        ]
+    );
+
+    let (st_after, rows_after) =
+        get_text(&app, "/patients/search?q=Budi+Ulang", &resep_cookie).await;
+    assert_eq!(st_after, StatusCode::OK);
+    assert!(rows_after.contains("Sudah di Antrean A-002"));
+}

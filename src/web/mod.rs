@@ -154,6 +154,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(billing_print::router())
         .merge(reports_backup::router())
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .merge(reports_backup::upload_router())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

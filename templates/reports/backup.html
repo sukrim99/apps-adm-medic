@@ -62,6 +62,26 @@
       {% endif %}
     </section>
 
+    <section class="card form-stack">
+      <div class="card-head" style="margin-bottom:0;">
+        <div>
+          <h2 class="card-title">Pulihkan dari File Cadangan (Flashdisk)</h2>
+          <p class="page-subtitle">Unggah file cadangan berakhiran .db dari komputer lain atau flashdisk.</p>
+        </div>
+      </div>
+      <form method="post" action="/admin/backup/upload" enctype="multipart/form-data" class="form-stack" data-confirm="Unggah dan jadwalkan pemulihan dari file .db ini? Cadangan pengaman otomatis akan dibuat terlebih dahulu.">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <div class="form-group">
+          <label for="backup_file">Pilih File Cadangan (.db)</label>
+          <input id="backup_file" name="backup_file" type="file" accept=".db" required aria-describedby="backup_file_hint">
+          <span id="backup_file_hint" class="form-hint">Maksimal 50 MB. Sistem memeriksa keutuhan file data klinik dan membuat cadangan pengaman otomatis sebelum diterapkan saat aplikasi dibuka ulang.</span>
+        </div>
+        <div class="form-actions form-actions-end">
+          <button type="submit" class="btn btn-primary">Unggah &amp; Jadwalkan Pemulihan</button>
+        </div>
+      </form>
+    </section>
+
     <section class="table-card">
       <div class="table-card-head">
         <h2 class="card-title-sm">Riwayat File Backup</h2>

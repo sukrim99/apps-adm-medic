@@ -123,11 +123,17 @@
           </button>
         </div>
 
-        <div id="rx-rows" class="row-list">
+        <div class="rx-head" aria-hidden="true">
+          <span class="label-sm">Obat</span>
+          <span class="label-sm">Jumlah</span>
+          <span class="label-sm">Aturan Pakai</span>
+          <span></span>
+        </div>
+        <div id="rx-rows" class="row-list" data-allergies="{{ allergies }}">
           {% for rx in rx_items %}
           <div class="rx-row">
             <div class="form-group">
-              <label for="rx_medicine_{{ loop.index }}" class="sr-only">Pilih Obat</label>
+              <label for="rx_medicine_{{ loop.index }}" class="rx-lbl">Pilih Obat</label>
               <select id="rx_medicine_{{ loop.index }}" name="medicine_id">
                 <option value="">&mdash; Pilih Obat &mdash;</option>
                 {% for m in medicines %}
@@ -136,11 +142,11 @@
               </select>
             </div>
             <div class="form-group">
-              <label for="rx_qty_{{ loop.index }}" class="sr-only">Jumlah</label>
+              <label for="rx_qty_{{ loop.index }}" class="rx-lbl">Jumlah</label>
               <input id="rx_qty_{{ loop.index }}" type="number" min="1" name="rx_qty" class="mono" value="{{ rx.qty }}" placeholder="Jumlah">
             </div>
             <div class="form-group">
-              <label for="rx_dosage_{{ loop.index }}" class="sr-only">Aturan Pakai</label>
+              <label for="rx_dosage_{{ loop.index }}" class="rx-lbl">Aturan Pakai</label>
               <input id="rx_dosage_{{ loop.index }}" type="text" name="rx_dosage" value="{{ rx.dosage_instruction }}" placeholder="3x1 sesudah makan">
             </div>
             <button type="button" class="btn btn-icon-danger" data-remove-row aria-label="Hapus baris obat">
@@ -234,15 +240,43 @@
       <p class="text-muted m-0">Belum ada riwayat pemeriksaan sebelumnya.</p>
       {% else %}
       {% for h in history %}
-      <div class="history-item">
-        <div class="summary-row" style="padding:0;">
-          <span class="mono label-sm">{{ h.visit_date }}</span>
-          <strong class="label-sm" style="color:var(--tx);">{{ h.assessment }}</strong>
+      <details class="history-item">
+        <summary class="details-summary" style="padding:4px 6px;border:0;background:transparent;">
+          <span>
+            <span class="mono label-sm">{{ h.visit_date }}</span>
+            <strong class="label-sm" style="color:var(--tx);display:block;">{{ h.assessment }}</strong>
+          </span>
+        </summary>
+        <div class="mt-2">
+          {% if !h.doctor_name.is_empty() %}
+          <p class="cell-sub m-0"><strong>Dokter:</strong> {{ h.doctor_name }}</p>
+          {% endif %}
+          {% if !h.vitals_line.is_empty() %}
+          <p class="cell-sub mono m-0 mt-2"><strong>Vital:</strong> {{ h.vitals_line }}</p>
+          {% endif %}
+          {% if !h.subjective.is_empty() %}
+          <p class="cell-sub m-0 mt-2"><strong>S:</strong> {{ h.subjective }}</p>
+          {% endif %}
+          {% if !h.objective.is_empty() %}
+          <p class="cell-sub m-0 mt-2"><strong>O:</strong> {{ h.objective }}</p>
+          {% endif %}
+          <p class="cell-sub m-0 mt-2"><strong>A:</strong> {{ h.assessment }}{% if !h.icd10_code.is_empty() %} <span class="mono">({{ h.icd10_code }})</span>{% endif %}</p>
+          {% if !h.plan.is_empty() %}
+          <p class="cell-sub m-0 mt-2"><strong>P:</strong> {{ h.plan }}</p>
+          {% endif %}
+          {% if !h.rx_lines.is_empty() %}
+          <div class="cell-sub mt-2">
+            <strong>Resep:</strong>
+            <ul class="m-0" style="padding-left:18px;">
+              {% for rx in h.rx_lines %}
+              <li>{{ rx }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endif %}
+          <a class="btn btn-secondary btn-sm mt-2" href="/emr/history/{{ h.visit_id }}?from=emr&amp;from_visit={{ visit_id }}" target="_blank" rel="noopener" aria-label="Buka Layar Penuh riwayat {{ h.visit_date }} (tab baru)">Buka Layar Penuh</a>
         </div>
-        {% if !h.plan.is_empty() %}
-        <p class="cell-sub m-0 mt-2">Terapi: {{ h.plan }}</p>
-        {% endif %}
-      </div>
+      </details>
       {% endfor %}
       {% endif %}
     </section>

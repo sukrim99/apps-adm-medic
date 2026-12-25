@@ -83,9 +83,14 @@
       <h2 class="card-title">Informasi Server &amp; Mode Koneksi</h2>
     </div>
     <div class="info-kv">
-      <div class="info-row">
+      <div class="info-row" style="flex-direction:column;align-items:flex-start;gap:6px;">
         <span class="text-muted">Alamat LAN Lokal</span>
-        <span class="batch-pill">{{ shell.lan_address }}</span>
+        <div class="quick-actions" style="width:100%;justify-content:space-between;">
+          <span class="batch-pill">http&#58;//{{ shell.lan_address }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-lan="{{ shell.lan_address }}" aria-label="Salin alamat LAN klinik">Salin</button>
+        </div>
+        <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+        <span class="form-hint">Buka alamat ini di browser PC/tablet yang terhubung WiFi sama.</span>
       </div>
       <div class="info-row">
         <span class="text-muted">Status Penyimpanan</span>
@@ -93,7 +98,7 @@
       </div>
       <div class="info-row">
         <span class="text-muted">Versi Aplikasi</span>
-        <span class="mono">adm-medic v1.0</span>
+        <span class="mono">adm-medic v1.7</span>
       </div>
     </div>
     <div class="alert alert-info" role="status">

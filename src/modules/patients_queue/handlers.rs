@@ -79,6 +79,7 @@ struct VisitHistoryView {
     chief_complaint: String,
     is_paid: bool,
     latest_letter_id: Option<i64>,
+    has_clinical_data: bool,
 }
 
 #[derive(Template)]
@@ -127,6 +128,7 @@ struct PatientDetailTemplate {
     rm_number: String,
     full_name: String,
     birth_date: String,
+    birth_date_display: String,
     gender: String,
     gender_label: &'static str,
     phone: String,
@@ -136,6 +138,7 @@ struct PatientDetailTemplate {
     allergies: String,
     has_allergies: bool,
     can_edit: bool,
+    can_view_emr_history: bool,
     is_newly_created: bool,
     visits: Vec<VisitHistoryView>,
 }
@@ -397,24 +400,25 @@ async fn render_detail(
         .ok_or_else(|| AppError::NotFound("Data pasien tidak ditemukan.".to_string()))?;
     let clinic_name = load_clinic_name(&state.pool).await?;
     let visit_rows = repo::list_patient_visits(&state.pool, patient_id).await?;
-    let visits = visit_rows
-        .into_iter()
-        .map(|v| {
-            let st = VisitStatus::parse(&v.status).unwrap_or(VisitStatus::Registered);
-            VisitHistoryView {
-                visit_id: v.visit_id,
-                visit_date: v.visit_date,
-                queue_number: v.queue_number,
-                status_label: st.display_id(),
-                badge_class: st.badge_class(),
-                chief_complaint: v.chief_complaint,
-                is_paid: st == VisitStatus::Paid,
-                latest_letter_id: v.latest_letter_id,
-            }
-        })
-        .collect();
+    let mut visits = Vec::with_capacity(visit_rows.len());
+    for v in visit_rows {
+        let st = VisitStatus::parse(&v.status)
+            .ok_or_else(|| AppError::Internal("Status kunjungan tidak dikenali.".to_string()))?;
+        visits.push(VisitHistoryView {
+            visit_id: v.visit_id,
+            visit_date: format_date_short_id(&v.visit_date),
+            queue_number: v.queue_number,
+            status_label: st.display_id(),
+            badge_class: st.badge_class(),
+            chief_complaint: v.chief_complaint,
+            is_paid: st == VisitStatus::Paid,
+            latest_letter_id: v.latest_letter_id,
+            has_clinical_data: v.has_clinical_data > 0,
+        });
+    }
 
     let has_allergies = !patient.allergies.trim().is_empty();
+    let birth_date_display = format_date_short_id(&patient.birth_date);
     let gender_label = if patient.gender == "P" {
         "Perempuan"
     } else {
@@ -431,6 +435,7 @@ async fn render_detail(
             rm_number: patient.rm_number,
             full_name: patient.full_name,
             birth_date: patient.birth_date,
+            birth_date_display,
             gender: patient.gender,
             gender_label,
             phone: patient.phone,
@@ -440,6 +445,7 @@ async fn render_detail(
             allergies: patient.allergies,
             has_allergies,
             can_edit: user.role.can_register_patient(),
+            can_view_emr_history: user.role.can_view_emr_history(),
             is_newly_created,
             visits,
         }),

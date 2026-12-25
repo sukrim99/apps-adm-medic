@@ -29,6 +29,7 @@ pub struct VisitVitalsDetailRow {
     pub phone: String,
     pub allergies: String,
     pub last_visit_date: Option<String>,
+    pub latest_clinical_visit_id: Option<i64>,
     pub systolic_mmhg: Option<i64>,
     pub diastolic_mmhg: Option<i64>,
     pub heart_rate_bpm: Option<i64>,
@@ -153,6 +154,13 @@ pub async fn get_visit_vitals_detail(
                 p.id AS patient_id, p.rm_number, p.full_name AS patient_name,
                 p.birth_date, p.gender, p.phone, p.allergies,
                 (SELECT MAX(v2.visit_date) FROM visits v2 WHERE v2.patient_id = p.id AND v2.id != v.id AND v2.status != 'CANCELLED') AS last_visit_date,
+                (SELECT v2.id FROM visits v2
+                 WHERE v2.patient_id = p.id
+                   AND v2.id != v.id
+                   AND v2.status != 'CANCELLED'
+                   AND (EXISTS (SELECT 1 FROM vitals vt2 WHERE vt2.visit_id = v2.id)
+                        OR EXISTS (SELECT 1 FROM medical_records mr2 WHERE mr2.visit_id = v2.id))
+                 ORDER BY v2.visit_date DESC, v2.id DESC LIMIT 1) AS latest_clinical_visit_id,
                 vt.systolic_mmhg, vt.diastolic_mmhg, vt.heart_rate_bpm, vt.temperature_c,
                 vt.respiratory_rate, vt.weight_kg, vt.height_cm, vt.spo2_pct, vt.notes
          FROM visits v

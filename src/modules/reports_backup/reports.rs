@@ -174,10 +174,13 @@ pub struct ReportsIndexTemplate {
     pub form_error: Option<String>,
     pub start_date: String,
     pub end_date: String,
+    pub start_date_display: String,
+    pub end_date_display: String,
     pub can_visits: bool,
     pub can_revenue: bool,
     pub can_stock: bool,
     pub primary_export_type: &'static str,
+    pub primary_export_label: &'static str,
     pub visits_total: i64,
     pub visits_avg_per_day: i64,
     pub visits_paid: i64,
@@ -189,6 +192,8 @@ pub struct ReportsIndexTemplate {
     pub revenue_transfer_label: String,
     pub revenue_service_label: String,
     pub revenue_medicine_label: String,
+    pub revenue_discount_amount: i64,
+    pub revenue_discount_label: String,
     pub service_pct: i64,
     pub medicine_pct: i64,
     pub revenue_rows: Vec<RevenueRowView>,
@@ -205,6 +210,16 @@ pub fn router() -> Router<AppState> {
 pub fn checked_add_i64(acc: i64, val: i64) -> Result<i64, AppError> {
     acc.checked_add(val)
         .ok_or_else(|| AppError::Internal("Perhitungan total laporan melebihi batas.".to_string()))
+}
+
+fn primary_export_meta(can_revenue: bool, can_visits: bool) -> (&'static str, &'static str) {
+    if can_revenue {
+        ("revenue", "Pendapatan")
+    } else if can_visits {
+        ("visits", "Kunjungan")
+    } else {
+        ("stock", "Stok")
+    }
 }
 
 fn parse_iso_date(raw: &str, label: &str) -> Result<NaiveDate, AppError> {
@@ -283,7 +298,13 @@ pub async fn load_visits_report(
                 | VisitStatus::Examined
                 | VisitStatus::Dispensed => status.display_id().to_string(),
             },
-            None => "Tidak Diketahui".to_string(),
+            None => {
+                tracing::warn!(
+                    status = %row.status,
+                    "status kunjungan tidak dikenali pada laporan kunjungan"
+                );
+                "Tidak Diketahui".to_string()
+            }
         };
 
         rows.push(VisitReportRowView {
@@ -528,7 +549,7 @@ pub async fn load_daily_recap(
         let entry = by_day.entry(r.day).or_insert((0, 0, 0, 0));
         entry.1 = checked_add_i64(entry.1, r.service_amt)?;
         entry.2 = checked_add_i64(entry.2, r.medicine_amt)?;
-        entry.3 = r.total_amt;
+        entry.3 = checked_add_i64(entry.3, r.total_amt)?;
     }
 
     let rows = by_day
@@ -599,7 +620,7 @@ async fn reports_index(
         _ => 1,
     };
     let visits_avg_per_day = if visits.total > 0 {
-        (visits.total + days_span / 2) / days_span
+        checked_add_i64(visits.total, days_span / 2)? / days_span
     } else {
         0
     };
@@ -611,13 +632,7 @@ async fn reports_index(
         (0, 0)
     };
     let stock_alert_total = stock.low_stock_rows.len() + stock.expiring_rows.len();
-    let primary_export_type = if can_revenue {
-        "revenue"
-    } else if can_visits {
-        "visits"
-    } else {
-        "stock"
-    };
+    let (primary_export_type, primary_export_label) = primary_export_meta(can_revenue, can_visits);
 
     let revenue_rows = revenue
         .rows
@@ -632,6 +647,38 @@ async fn reports_index(
         })
         .collect();
 
+    let start_date_display = format_date_short_id(&start_date);
+    let end_date_display = format_date_short_id(&end_date);
+
+    let visit_rows = visits
+        .rows
+        .into_iter()
+        .map(|mut row| {
+            row.visit_date = format_date_short_id(&row.visit_date);
+            row
+        })
+        .collect();
+
+    let low_stock_rows = stock
+        .low_stock_rows
+        .into_iter()
+        .map(|mut row| {
+            if row.nearest_expiry != "-" {
+                row.nearest_expiry = format_date_short_id(&row.nearest_expiry);
+            }
+            row
+        })
+        .collect();
+
+    let expiring_rows = stock
+        .expiring_rows
+        .into_iter()
+        .map(|mut row| {
+            row.expiry_date = format_date_short_id(&row.expiry_date);
+            row
+        })
+        .collect();
+
     let clinic_name = load_clinic_name(&state.pool).await?;
     let shell = ShellContext::from_user(clinic_name, &user, "reports");
 
@@ -641,27 +688,32 @@ async fn reports_index(
         form_error: None,
         start_date,
         end_date,
+        start_date_display,
+        end_date_display,
         can_visits,
         can_revenue,
         can_stock,
         primary_export_type,
+        primary_export_label,
         visits_total: visits.total,
         visits_avg_per_day,
         visits_paid: visits.paid,
         visits_cancelled: visits.cancelled,
-        visit_rows: visits.rows,
+        visit_rows,
         revenue_total_label: format_rupiah(revenue.total),
         revenue_cash_label: format_rupiah(revenue.cash),
         revenue_qris_label: format_rupiah(revenue.qris),
         revenue_transfer_label: format_rupiah(revenue.transfer),
         revenue_service_label: format_rupiah(revenue.service_total),
         revenue_medicine_label: format_rupiah(revenue.medicine_total),
+        revenue_discount_amount: revenue.discount_sum,
+        revenue_discount_label: format_rupiah(revenue.discount_sum),
         service_pct,
         medicine_pct,
         revenue_rows,
         daily_recap_rows,
-        low_stock_rows: stock.low_stock_rows,
-        expiring_rows: stock.expiring_rows,
+        low_stock_rows,
+        expiring_rows,
         stock_alert_total,
     }))
 }
@@ -688,6 +740,14 @@ mod tests {
         let (s, e) = parse_date_range(None, Some("")).expect("defaults should pass");
         assert_eq!(s, today);
         assert_eq!(e, today);
+    }
+
+    #[test]
+    fn primary_export_meta_covers_all_permission_combinations() {
+        assert_eq!(primary_export_meta(true, true), ("revenue", "Pendapatan"));
+        assert_eq!(primary_export_meta(true, false), ("revenue", "Pendapatan"));
+        assert_eq!(primary_export_meta(false, true), ("visits", "Kunjungan"));
+        assert_eq!(primary_export_meta(false, false), ("stock", "Stok"));
     }
 
     #[tokio::test]

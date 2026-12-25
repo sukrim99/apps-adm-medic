@@ -12,3 +12,7 @@ pub fn router() -> Router<AppState> {
         .merge(export::router())
         .merge(backup::router())
 }
+
+pub fn upload_router() -> Router<AppState> {
+    backup::upload_router()
+}

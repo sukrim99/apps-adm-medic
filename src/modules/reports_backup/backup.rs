@@ -1,10 +1,13 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
 };
@@ -16,8 +19,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use tokio::io::AsyncWriteExt;
 
-use crate::domain::{today_wib, Role, UserId};
+use crate::domain::{format_date_short_id, format_time_wib, today_wib, Role, UserId};
 use crate::error::AppError;
 use crate::modules::core_auth::audit::record_audit;
 use crate::web::auth::{require_role, AuthUser};
@@ -27,6 +31,17 @@ use crate::web::{load_clinic_name, parse_form_pairs, AppState, FlashMessage, She
 
 const DEFAULT_RETAIN_COUNT: usize = 30;
 const DAILY_CHECK_INTERVAL_SECS: u64 = 3600;
+const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_UPLOAD_BODY_BYTES: usize = MAX_UPLOAD_BYTES as usize + 64 * 1024;
+const MAX_CSRF_FIELD_BYTES: usize = 512;
+const SQLITE_MAGIC_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+static NONCE_SEQ: AtomicU64 = AtomicU64::new(0);
+static RESTORE_STAGE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn restore_stage_lock() -> &'static tokio::sync::Mutex<()> {
+    RESTORE_STAGE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 #[derive(Deserialize)]
 pub struct MsgQuery {
@@ -61,6 +76,56 @@ pub fn router() -> Router<AppState> {
         .route("/admin/backup/download/{filename}", get(download_backup))
 }
 
+pub fn upload_router() -> Router<AppState> {
+    Router::new()
+        .route("/admin/backup/upload", post(backup_upload_handler))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
+}
+
+fn next_unique_nonce() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos}-{seq}")
+}
+
+fn extract_basename(raw_filename: &str) -> &str {
+    raw_filename.rsplit(['/', '\\']).next().unwrap_or("")
+}
+
+fn has_db_extension(raw_filename: &str) -> bool {
+    let base = extract_basename(raw_filename).trim();
+    base.len() > 3 && base.to_ascii_lowercase().ends_with(".db")
+}
+
+fn sanitize_upload_label(raw_filename: &str) -> String {
+    let base = extract_basename(raw_filename).trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    let mut safe = String::with_capacity(trimmed.len().min(64));
+    let mut prev_dot = false;
+    for ch in trimmed.chars() {
+        if ch == '.' && prev_dot {
+            continue;
+        }
+        if safe.len() >= 64 {
+            break;
+        }
+        safe.push(ch);
+        prev_dot = ch == '.';
+    }
+    if safe.is_empty() || !safe.chars().any(|c| c.is_ascii_alphanumeric()) {
+        "file-unggah.db".to_string()
+    } else {
+        safe
+    }
+}
+
 fn pending_restore_paths(db_path: &Path) -> (PathBuf, PathBuf) {
     let pending = PathBuf::from(format!("{}.restore_pending", db_path.display()));
     let meta = PathBuf::from(format!("{}.restore_pending.meta", db_path.display()));
@@ -69,8 +134,16 @@ fn pending_restore_paths(db_path: &Path) -> (PathBuf, PathBuf) {
 
 fn read_pending_restore_name(db_path: &Path) -> Option<String> {
     let (pending, meta) = pending_restore_paths(db_path);
-    if !pending.exists() {
-        return None;
+    match std::fs::symlink_metadata(&pending) {
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "gagal memeriksa status file jadwal pemulihan database"
+            );
+            return None;
+        }
     }
     match std::fs::read_to_string(&meta) {
         Ok(s) => {
@@ -81,12 +154,23 @@ fn read_pending_restore_name(db_path: &Path) -> Option<String> {
                 Some(trimmed)
             }
         }
-        Err(_) => Some("file backup terpilih".to_string()),
+        Err(err) => {
+            if err.kind() != ErrorKind::NotFound {
+                tracing::warn!(
+                    error = %err,
+                    "gagal membaca metadata jadwal pemulihan database"
+                );
+            }
+            Some("file backup terpilih".to_string())
+        }
     }
 }
 
 pub async fn validate_sqlite_backup(path: &Path) -> Result<(), AppError> {
-    let opts = SqliteConnectOptions::new().filename(path).read_only(true);
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .immutable(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(opts)
@@ -208,6 +292,140 @@ async fn remove_file_warn(path: &Path, context: &str) {
     }
 }
 
+struct StageRestoreParams<'a> {
+    backup_dir: &'a Path,
+    db_path: &'a Path,
+    source_path: &'a Path,
+    meta_label: &'a str,
+    actor_id: UserId,
+    audit_action: &'a str,
+    audit_summary: &'a str,
+}
+
+async fn rollback_staged_restore(pending_path: &Path, meta_path: &Path, reason: &str) {
+    remove_file_with_retry_warn(
+        pending_path,
+        "gagal rollback file jadwal pemulihan database",
+    )
+    .await;
+    if tokio::fs::try_exists(pending_path).await.unwrap_or(true) {
+        tracing::error!(
+            reason,
+            "file jadwal pemulihan (.restore_pending) masih ada setelah rollback gagal"
+        );
+    }
+    remove_file_with_retry_warn(meta_path, "gagal rollback file metadata pemulihan database").await;
+}
+
+async fn stage_verified_backup_file(
+    pool: &SqlitePool,
+    params: StageRestoreParams<'_>,
+) -> Result<(), AppError> {
+    let _guard = restore_stage_lock().lock().await;
+    validate_sqlite_backup(params.source_path).await?;
+
+    tokio::fs::create_dir_all(params.backup_dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membuat folder backup: {e}")))?;
+
+    let ts = (Utc::now() + ChronoDuration::hours(7)).format("%Y%m%d-%H%M%S");
+    let unique_nonce = next_unique_nonce();
+    let pre_restore_tmp = params
+        .backup_dir
+        .join(format!("pre-restore-{ts}-{unique_nonce}.tmp.db"));
+    let pre_restore_final = params
+        .backup_dir
+        .join(format!("pre-restore-{ts}-{unique_nonce}.db"));
+
+    let tmp_str = pre_restore_tmp
+        .to_str()
+        .ok_or_else(|| AppError::Internal("Lokasi folder backup tidak valid.".to_string()))?;
+
+    if let Err(err) = sqlx::query("VACUUM INTO ?1;")
+        .bind(tmp_str)
+        .execute(pool)
+        .await
+    {
+        remove_file_warn(&pre_restore_tmp, "gagal membersihkan snapshot sementara").await;
+        return Err(AppError::Database(err));
+    }
+
+    if let Err(sync_err) = sync_and_rename_file(&pre_restore_tmp, &pre_restore_final).await {
+        remove_file_warn(
+            &pre_restore_tmp,
+            "gagal membersihkan snapshot sementara setelah rename gagal",
+        )
+        .await;
+        return Err(sync_err);
+    }
+
+    if let Some(parent) = params.db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AppError::Internal(format!("Gagal menyiapkan folder database: {e}"))
+            })?;
+        }
+    }
+
+    let (pending_path, meta_path) = pending_restore_paths(params.db_path);
+    let pending_tmp = PathBuf::from(format!(
+        "{}.restore_pending.tmp.{unique_nonce}",
+        params.db_path.display()
+    ));
+    let meta_tmp = PathBuf::from(format!(
+        "{}.restore_pending.meta.tmp.{unique_nonce}",
+        params.db_path.display()
+    ));
+
+    if let Err(err) = tokio::fs::copy(params.source_path, &pending_tmp).await {
+        remove_file_warn(&pending_tmp, "gagal membersihkan file pending sementara").await;
+        return Err(AppError::Internal(format!(
+            "Gagal menyiapkan file pemulihan database: {err}"
+        )));
+    }
+    if let Err(err) = sync_and_rename_file(&pending_tmp, &pending_path).await {
+        remove_file_warn(
+            &pending_tmp,
+            "gagal membersihkan file pending sementara setelah gagal rename",
+        )
+        .await;
+        return Err(err);
+    }
+
+    if let Err(err) = tokio::fs::write(&meta_tmp, params.meta_label.as_bytes()).await {
+        remove_file_warn(&meta_tmp, "gagal membersihkan file meta sementara").await;
+        rollback_staged_restore(&pending_path, &meta_path, "write_meta_failed").await;
+        return Err(AppError::Internal(format!(
+            "Gagal menyimpan informasi pemulihan database: {err}"
+        )));
+    }
+    if let Err(err) = sync_and_rename_file(&meta_tmp, &meta_path).await {
+        remove_file_warn(
+            &meta_tmp,
+            "gagal membersihkan file meta sementara setelah gagal rename",
+        )
+        .await;
+        rollback_staged_restore(&pending_path, &meta_path, "rename_meta_failed").await;
+        return Err(err);
+    }
+
+    if let Err(audit_err) = record_audit(
+        pool,
+        Some(params.actor_id),
+        params.audit_action,
+        "backup",
+        None,
+        params.audit_summary,
+    )
+    .await
+    {
+        rollback_staged_restore(&pending_path, &meta_path, "audit_failed").await;
+        return Err(audit_err);
+    }
+
+    Ok(())
+}
+
 pub async fn stage_backup_restore(
     pool: &SqlitePool,
     backup_dir: &Path,
@@ -234,120 +452,20 @@ pub async fn stage_backup_restore(
         ));
     }
 
-    validate_sqlite_backup(&full_path).await?;
-
-    tokio::fs::create_dir_all(backup_dir)
-        .await
-        .map_err(|e| AppError::Internal(format!("Gagal membuat folder backup: {e}")))?;
-
-    let ts = (Utc::now() + ChronoDuration::hours(7)).format("%Y%m%d-%H%M%S");
-    let unique_nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pre_restore_tmp = backup_dir.join(format!("pre-restore-{ts}-{unique_nonce}.tmp.db"));
-    let pre_restore_final = backup_dir.join(format!("pre-restore-{ts}-{unique_nonce}.db"));
-
-    let tmp_str = pre_restore_tmp
-        .to_str()
-        .ok_or_else(|| AppError::Internal("Lokasi folder backup tidak valid.".to_string()))?;
-
-    if let Err(err) = sqlx::query("VACUUM INTO ?1;")
-        .bind(tmp_str)
-        .execute(pool)
-        .await
-    {
-        remove_file_warn(&pre_restore_tmp, "gagal membersihkan snapshot sementara").await;
-        return Err(AppError::Database(err));
-    }
-
-    if let Err(sync_err) = sync_and_rename_file(&pre_restore_tmp, &pre_restore_final).await {
-        remove_file_warn(
-            &pre_restore_tmp,
-            "gagal membersihkan snapshot sementara setelah rename gagal",
-        )
-        .await;
-        return Err(sync_err);
-    }
-
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                AppError::Internal(format!("Gagal menyiapkan folder database: {e}"))
-            })?;
-        }
-    }
-
-    let (pending_path, meta_path) = pending_restore_paths(db_path);
-    let pending_tmp = PathBuf::from(format!(
-        "{}.restore_pending.tmp.{unique_nonce}",
-        db_path.display()
-    ));
-    let meta_tmp = PathBuf::from(format!(
-        "{}.restore_pending.meta.tmp.{unique_nonce}",
-        db_path.display()
-    ));
-
-    if let Err(err) = tokio::fs::copy(&full_path, &pending_tmp).await {
-        remove_file_warn(&pending_tmp, "gagal membersihkan file pending sementara").await;
-        return Err(AppError::Internal(format!(
-            "Gagal menyiapkan file pemulihan database: {err}"
-        )));
-    }
-    if let Err(err) = sync_and_rename_file(&pending_tmp, &pending_path).await {
-        remove_file_warn(
-            &pending_tmp,
-            "gagal membersihkan file pending sementara setelah gagal rename",
-        )
-        .await;
-        return Err(err);
-    }
-
-    if let Err(err) = tokio::fs::write(&meta_tmp, filename.as_bytes()).await {
-        remove_file_warn(&meta_tmp, "gagal membersihkan file meta sementara").await;
-        remove_file_warn(
-            &pending_path,
-            "gagal membersihkan file pending setelah gagal menulis meta",
-        )
-        .await;
-        return Err(AppError::Internal(format!(
-            "Gagal menyimpan informasi pemulihan database: {err}"
-        )));
-    }
-    if let Err(err) = sync_and_rename_file(&meta_tmp, &meta_path).await {
-        remove_file_warn(
-            &meta_tmp,
-            "gagal membersihkan file meta sementara setelah gagal rename",
-        )
-        .await;
-        remove_file_warn(
-            &pending_path,
-            "gagal membersihkan file pending setelah gagal rename meta",
-        )
-        .await;
-        return Err(err);
-    }
-
-    if let Err(audit_err) = record_audit(
+    let audit_summary = format!("Pemulihan database dari {filename} dijadwalkan");
+    stage_verified_backup_file(
         pool,
-        Some(actor_id),
-        "DB_RESTORE_STAGE",
-        "backup",
-        None,
-        &format!("Pemulihan database dari {filename} dijadwalkan"),
+        StageRestoreParams {
+            backup_dir,
+            db_path,
+            source_path: &full_path,
+            meta_label: filename,
+            actor_id,
+            audit_action: "DB_RESTORE_STAGE",
+            audit_summary: &audit_summary,
+        },
     )
     .await
-    {
-        remove_file_warn(
-            &pending_path,
-            "gagal rollback file pending setelah audit gagal",
-        )
-        .await;
-        remove_file_warn(&meta_path, "gagal rollback file meta setelah audit gagal").await;
-        return Err(audit_err);
-    }
-
-    Ok(())
 }
 
 pub async fn cancel_pending_restore(
@@ -355,6 +473,7 @@ pub async fn cancel_pending_restore(
     db_path: &Path,
     actor_id: UserId,
 ) -> Result<(), AppError> {
+    let _guard = restore_stage_lock().lock().await;
     let (pending_path, meta_path) = pending_restore_paths(db_path);
     match tokio::fs::remove_file(&pending_path).await {
         Ok(()) => {}
@@ -570,7 +689,8 @@ fn list_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileItem>, AppError>
             .modified()
             .map(|st| {
                 let dt = DateTime::<Utc>::from(st) + ChronoDuration::hours(7);
-                dt.format("%d-%m-%Y %H:%M WIB").to_string()
+                let iso = dt.format("%Y-%m-%dT%H:%M:%S+07:00").to_string();
+                format!("{} {}", format_date_short_id(&iso), format_time_wib(&iso))
             })
             .unwrap_or_else(|_| "-".to_string());
 
@@ -614,6 +734,10 @@ async fn backup_page(
         Some("restore_staged") => Some(FlashMessage {
             kind: "success",
             text: "File cadangan lolos pemeriksaan dan siap dipulihkan. Tutup lalu buka kembali aplikasi untuk menerapkan.".to_string(),
+        }),
+        Some("restore_uploaded") => Some(FlashMessage {
+            kind: "success",
+            text: "File cadangan unggahan lolos pemeriksaan dan siap dipulihkan. Tutup lalu buka kembali aplikasi untuk menerapkan.".to_string(),
         }),
         Some("restore_cancelled") => Some(FlashMessage {
             kind: "success",
@@ -695,6 +819,287 @@ async fn restore_cancel_handler(
     cancel_pending_restore(&state.pool, &state.config.database_path, auth.user_id).await?;
 
     Ok(Redirect::to("/admin/backup?msg=restore_cancelled").into_response())
+}
+
+fn map_multipart_error(err: MultipartError) -> AppError {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return AppError::Validation(
+            "Ukuran file cadangan melebihi batas maksimal 50 MB.".to_string(),
+        );
+    }
+    tracing::warn!(status = %err.status(), "gagal membaca data unggahan multipart backup");
+    AppError::Validation(
+        "Permintaan unggahan file cadangan tidak valid. Pilih file cadangan (.db) lalu coba lagi."
+            .to_string(),
+    )
+}
+
+async fn read_bounded_csrf_field(field: &mut Field<'_>) -> Result<String, AppError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(map_multipart_error)? {
+        if buf.len().saturating_add(chunk.len()) > MAX_CSRF_FIELD_BYTES {
+            return Err(AppError::CsrfInvalid);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| AppError::CsrfInvalid)
+}
+
+struct UploadedFileInfo {
+    display_label: String,
+    byte_len: u64,
+}
+
+async fn stream_backup_file_to_temp(
+    field: &mut Field<'_>,
+    backup_dir: &Path,
+    upload_tmp_path: &Path,
+) -> Result<UploadedFileInfo, AppError> {
+    let raw_name = field.file_name().unwrap_or("");
+    let base_name = extract_basename(raw_name).trim();
+    if base_name.is_empty() {
+        return Err(AppError::Validation(
+            "Pilih file cadangan (.db) yang valid terlebih dahulu.".to_string(),
+        ));
+    }
+    if !has_db_extension(base_name) {
+        return Err(AppError::Validation(
+            "File cadangan harus berekstensi .db.".to_string(),
+        ));
+    }
+    let display_label = sanitize_upload_label(base_name);
+
+    tokio::fs::create_dir_all(backup_dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal menyiapkan folder backup: {e}")))?;
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(upload_tmp_path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membuat file sementara unggahan: {e}")))?;
+
+    let mut total_bytes: u64 = 0;
+    let mut header_buf = Vec::with_capacity(SQLITE_MAGIC_HEADER.len());
+    let mut header_verified = false;
+
+    while let Some(chunk) = field.chunk().await.map_err(map_multipart_error)? {
+        if chunk.is_empty() {
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+        if total_bytes > MAX_UPLOAD_BYTES {
+            drop(file);
+            return Err(AppError::Validation(
+                "Ukuran file cadangan melebihi batas maksimal 50 MB.".to_string(),
+            ));
+        }
+
+        if !header_verified {
+            let need = SQLITE_MAGIC_HEADER.len().saturating_sub(header_buf.len());
+            let take = need.min(chunk.len());
+            header_buf.extend_from_slice(&chunk[..take]);
+            if header_buf.len() == SQLITE_MAGIC_HEADER.len() {
+                if header_buf.as_slice() != SQLITE_MAGIC_HEADER {
+                    drop(file);
+                    return Err(AppError::Validation(
+                        "File yang diunggah bukan database SQLite yang valid.".to_string(),
+                    ));
+                }
+                header_verified = true;
+            }
+        }
+
+        file.write_all(&chunk).await.map_err(|e| {
+            AppError::Internal(format!("Gagal menulis file cadangan sementara: {e}"))
+        })?;
+    }
+
+    file.flush().await.map_err(|e| {
+        AppError::Internal(format!(
+            "Gagal menyelesaikan penulisan file cadangan sementara: {e}"
+        ))
+    })?;
+    file.sync_all().await.map_err(|e| {
+        AppError::Internal(format!(
+            "Gagal menyinkronkan file cadangan sementara ke disk: {e}"
+        ))
+    })?;
+    drop(file);
+
+    Ok(UploadedFileInfo {
+        display_label,
+        byte_len: total_bytes,
+    })
+}
+
+async fn process_upload_staging(
+    state: &AppState,
+    auth: &AuthUser,
+    headers: &HeaderMap,
+    mut multipart: Multipart,
+    upload_tmp_path: &Path,
+) -> Result<(), AppError> {
+    let mut form_csrf: Option<String> = None;
+    let mut uploaded: Option<UploadedFileInfo> = None;
+
+    while let Some(mut field) = multipart.next_field().await.map_err(map_multipart_error)? {
+        match field.name() {
+            Some("_csrf") => {
+                let token = read_bounded_csrf_field(&mut field).await?;
+                verify_csrf(auth, headers, Some(&token))?;
+                form_csrf = Some(token);
+            }
+            Some("backup_file") => {
+                verify_csrf(auth, headers, form_csrf.as_deref())?;
+                if uploaded.is_some() {
+                    return Err(AppError::Validation(
+                        "Unggah satu file cadangan (.db) saja dalam satu waktu.".to_string(),
+                    ));
+                }
+                let info = stream_backup_file_to_temp(
+                    &mut field,
+                    &state.config.backup_dir,
+                    upload_tmp_path,
+                )
+                .await?;
+                uploaded = Some(info);
+            }
+            _ => {}
+        }
+    }
+
+    verify_csrf(auth, headers, form_csrf.as_deref())?;
+
+    let Some(info) = uploaded else {
+        return Err(AppError::Validation(
+            "Pilih file cadangan (.db) yang valid terlebih dahulu.".to_string(),
+        ));
+    };
+    if info.byte_len < SQLITE_MAGIC_HEADER.len() as u64 {
+        return Err(AppError::Validation(
+            "Pilih file cadangan (.db) yang valid terlebih dahulu.".to_string(),
+        ));
+    }
+
+    stage_verified_backup_file(
+        &state.pool,
+        StageRestoreParams {
+            backup_dir: &state.config.backup_dir,
+            db_path: &state.config.database_path,
+            source_path: upload_tmp_path,
+            meta_label: &info.display_label,
+            actor_id: auth.user_id,
+            audit_action: "DB_RESTORE_UPLOAD_STAGE",
+            audit_summary: "Pemulihan database dari file unggahan dijadwalkan",
+        },
+    )
+    .await
+}
+
+async fn remove_file_with_retry_warn(path: &Path, context: &str) {
+    for attempt in 0..10 {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => return,
+            Err(rm_err) if rm_err.kind() == ErrorKind::NotFound => return,
+            Err(rm_err) if rm_err.kind() == ErrorKind::PermissionDenied && attempt < 9 => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(rm_err) => {
+                tracing::warn!(error = %rm_err, "{context}");
+                return;
+            }
+        }
+    }
+}
+
+async fn cleanup_upload_temp(upload_tmp_path: &Path) {
+    remove_file_with_retry_warn(
+        upload_tmp_path,
+        "gagal membersihkan file unggahan sementara",
+    )
+    .await;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", upload_tmp_path.display()));
+        remove_file_with_retry_warn(&sidecar, "gagal membersihkan sidecar unggahan sementara")
+            .await;
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Err(err) = std::fs::remove_file(&self.path) {
+            if err.kind() != ErrorKind::NotFound {
+                tracing::warn!(
+                    error = %err,
+                    "gagal membersihkan file unggahan sementara saat drop"
+                );
+            }
+        }
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", self.path.display()));
+            if let Err(err) = std::fs::remove_file(&sidecar) {
+                if err.kind() != ErrorKind::NotFound {
+                    tracing::warn!(
+                        error = %err,
+                        "gagal membersihkan sidecar unggahan sementara saat drop"
+                    );
+                }
+            }
+        }
+    }
+}
+
+async fn backup_upload_handler(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<Response, AppError> {
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
+
+    let multipart = multipart.map_err(|err| {
+        tracing::warn!(
+            status = %err.status(),
+            "format permintaan unggahan backup multipart ditolak"
+        );
+        AppError::Validation(
+            "Format unggahan tidak valid. Gunakan formulir unggah file cadangan (.db).".to_string(),
+        )
+    })?;
+
+    let upload_tmp_path = state
+        .config
+        .backup_dir
+        .join(format!(".upload.tmp.{}", next_unique_nonce()));
+    let mut temp_guard = TempFileGuard::new(upload_tmp_path.clone());
+
+    let outcome =
+        process_upload_staging(&state, &auth, &headers, multipart, &upload_tmp_path).await;
+    cleanup_upload_temp(&upload_tmp_path).await;
+    temp_guard.disarm();
+    outcome?;
+
+    Ok(Redirect::to("/admin/backup?msg=restore_uploaded").into_response())
 }
 
 async fn download_backup(
@@ -786,6 +1191,24 @@ mod tests {
     }
 
     #[test]
+    fn validates_upload_extension_and_sanitizes_display_label() {
+        assert!(has_db_extension("clinic-20261225.db"));
+        assert!(has_db_extension("C:\\flashdisk\\BACKUP.DB"));
+        assert!(!has_db_extension(".db"));
+        assert!(!has_db_extension("backup.txt"));
+        assert!(!has_db_extension("clinic.db.exe"));
+
+        assert_eq!(
+            sanitize_upload_label("C:\\flashdisk\\..\\backup klinik (2026).DB"),
+            "backupklinik2026.DB"
+        );
+        assert_eq!(sanitize_upload_label("../..db"), "db");
+        assert_eq!(sanitize_upload_label("...."), "file-unggah.db");
+        assert_eq!(sanitize_upload_label(""), "file-unggah.db");
+        assert!(sanitize_upload_label(&format!("{}.db", "a".repeat(100))).len() <= 64);
+    }
+
+    #[test]
     fn prune_keeps_newest_and_ignores_unrelated_files() -> Result<(), Box<dyn std::error::Error>> {
         let dir = make_temp_dir("prune")?;
 
@@ -804,6 +1227,35 @@ mod tests {
         assert!(dir.join("clinic-20260106.db").exists());
         assert!(dir.join("clinic-20260204.db").exists());
         assert!(dir.join("catatan.txt").exists());
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn temp_file_guard_removes_files_when_armed_and_keeps_when_disarmed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = make_temp_dir("temp-guard")?;
+        let armed_path = dir.join(".upload.tmp.armed");
+        let armed_wal = PathBuf::from(format!("{}-wal", armed_path.display()));
+        let armed_shm = PathBuf::from(format!("{}-shm", armed_path.display()));
+        std::fs::write(&armed_path, b"tmp")?;
+        std::fs::write(&armed_wal, b"wal")?;
+        std::fs::write(&armed_shm, b"shm")?;
+        {
+            let _guard = TempFileGuard::new(armed_path.clone());
+        }
+        assert!(!armed_path.exists());
+        assert!(!armed_wal.exists());
+        assert!(!armed_shm.exists());
+
+        let disarmed_path = dir.join(".upload.tmp.disarmed");
+        std::fs::write(&disarmed_path, b"keep")?;
+        {
+            let mut guard = TempFileGuard::new(disarmed_path.clone());
+            guard.disarm();
+        }
+        assert!(disarmed_path.exists());
 
         std::fs::remove_dir_all(&dir)?;
         Ok(())

@@ -6,13 +6,13 @@
     <h1 class="page-title">Farmasi &amp; Stok Obat (FEFO)</h1>
     <p class="page-subtitle">Siapkan dan serahkan obat resep sesuai urutan kedaluwarsa terdekat (FEFO).</p>
   </div>
-  <a class="btn btn-secondary" href="/pharmacy?tab=stok">Master Obat &amp; Stok</a>
+  <a class="btn btn-secondary" href="/pharmacy?tab=stok">Stok &amp; Master Obat</a>
 </div>
 
-<div class="tabs-bar">
-  <a href="/pharmacy/dispense" class="tab-btn is-active" style="display:inline-flex;align-items:center;">Antrean Resep ({{ items.len() }})</a>
-  <a href="/pharmacy?tab=stok" class="tab-btn" style="display:inline-flex;align-items:center;">Master Obat &amp; Batch FEFO</a>
-</div>
+<nav class="tabs-bar" aria-label="Menu Farmasi">
+  <a href="/pharmacy/dispense" class="tab-btn is-active" aria-current="page" style="display:inline-flex;align-items:center;">Antrean Resep ({{ items.len() }})</a>
+  <a href="/pharmacy?tab=stok" class="tab-btn" style="display:inline-flex;align-items:center;">Stok &amp; Master Obat</a>
+</nav>
 
 <section class="split-5-7">
   <div class="table-card">

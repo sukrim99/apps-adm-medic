@@ -1,12 +1,12 @@
 <section class="stats-grid" aria-label="Ringkasan Antrean Hari Ini">
   <article class="stat-card">
     <div class="stat-head">
-      <h2 class="stat-label m-0">Total Pasien Hari Ini</h2>
+      <h2 class="stat-label m-0">Kunjungan Aktif &amp; Selesai</h2>
       <svg class="ico-lg ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
     </div>
     <div>
       <div class="stat-value">{{ stats_total }}</div>
-      <p class="stat-sub">{{ stats_active }} pasien masih aktif diproses</p>
+      <p class="stat-sub">{{ stats_active }} diproses &middot; {{ stats_paid }} selesai{% if stats_cancelled > 0 %} &middot; {{ stats_cancelled }} batal{% endif %}</p>
     </div>
   </article>
 
@@ -53,6 +53,7 @@
       <button type="button" class="filter-tab" data-queue-filter="EXAMINED" aria-pressed="false">Ambil Obat ({{ stats_waiting_pharmacy }})</button>
       <button type="button" class="filter-tab" data-queue-filter="DISPENSED" aria-pressed="false">Siap Bayar ({{ stats_waiting_cashier }})</button>
       <button type="button" class="filter-tab" data-queue-filter="PAID" aria-pressed="false">Selesai ({{ stats_paid }})</button>
+      <button type="button" class="filter-tab" data-queue-filter="CANCELLED" aria-pressed="false">Dibatalkan ({{ stats_cancelled }})</button>
     </div>
 
     <div class="search-row" style="flex:0 1 320px;">

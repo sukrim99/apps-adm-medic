@@ -18,9 +18,10 @@
 
   <form method="post" action="/patients" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <p class="form-hint m-0">Kolom bertanda * wajib diisi; kolom lainnya bersifat opsional.</p>
     <div class="form-grid-3">
       <div class="form-group">
-        <label for="full_name">Nama Lengkap Pasien *</label>
+        <label for="full_name">Nama Lengkap *</label>
         <input id="full_name" name="full_name" type="text" required value="{{ full_name }}" placeholder="Sesuai KTP/KK">
       </div>
       <div class="form-group">
@@ -39,11 +40,11 @@
         <input id="phone" name="phone" type="tel" value="{{ phone }}" placeholder="0812-...">
       </div>
       <div class="form-group">
-        <label for="nik">NIK (Opsional)</label>
+        <label for="nik">NIK</label>
         <input id="nik" name="nik" type="text" class="mono" value="{{ nik }}" placeholder="16 digit NIK">
       </div>
       <div class="form-group">
-        <label for="blood_type">Golongan Darah (Opsional)</label>
+        <label for="blood_type">Golongan Darah</label>
         <select id="blood_type" name="blood_type">
           <option value=""{% if blood_type == "" %} selected{% endif %}>Belum diketahui</option>
           <option value="A"{% if blood_type == "A" %} selected{% endif %}>A</option>
@@ -59,10 +60,10 @@
       <div class="form-group span-3 allergy-field">
         <label for="allergies">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
-          <span>Alergi Obat / Makanan (jika ada)</span>
+          <span>Alergi Obat / Makanan</span>
         </label>
-        <input id="allergies" name="allergies" type="text" value="{{ allergies }}" placeholder="Contoh: Amoxicillin, Ibuprofen">
-        <span class="form-hint">Akan ditampilkan sebagai peringatan merah di layar Dokter.</span>
+        <input id="allergies" name="allergies" type="text" aria-describedby="allergies-hint" value="{{ allergies }}" placeholder="Contoh: Amoxicillin, Ibuprofen">
+        <span id="allergies-hint" class="form-hint">Akan ditampilkan sebagai peringatan merah di layar Dokter.</span>
       </div>
     </div>
 

@@ -27,15 +27,15 @@
 
     <div class="form-group">
       <label for="letter_type">Jenis Surat</label>
-      <select id="letter_type" name="letter_type" required>
+      <select id="letter_type" name="letter_type" required aria-describedby="letter_type_hint">
         <option value="SICK_LEAVE"{% if letter_type == "SICK_LEAVE" %} selected{% endif %}>Surat Keterangan Sakit</option>
         <option value="HEALTH_CERT"{% if letter_type == "HEALTH_CERT" %} selected{% endif %}>Surat Keterangan Sehat</option>
         <option value="REFERRAL"{% if letter_type == "REFERRAL" %} selected{% endif %}>Surat Rujukan</option>
       </select>
-      <span class="form-hint">Pilih jenis surat, lalu isi bagian yang sesuai di bawah ini.</span>
+      <span id="letter_type_hint" class="form-hint">Pilih jenis surat, lalu isi bagian yang sesuai di bawah ini.</span>
     </div>
 
-    <div class="card card-compact">
+    <div class="card card-compact" data-letter-section="SICK_LEAVE"{% if letter_type != "SICK_LEAVE" %} hidden{% endif %}>
       <h3 class="card-title-sm mb-2">Khusus Surat Keterangan Sakit</h3>
       <div class="form-grid-3">
         <div class="form-group">
@@ -53,7 +53,7 @@
       </div>
     </div>
 
-    <div class="card card-compact">
+    <div class="card card-compact" data-letter-section="HEALTH_CERT"{% if letter_type != "HEALTH_CERT" %} hidden{% endif %}>
       <h3 class="card-title-sm mb-2">Khusus Surat Keterangan Sehat</h3>
       <div class="form-group">
         <label for="purpose">Keperluan Surat Sehat</label>
@@ -61,7 +61,7 @@
       </div>
     </div>
 
-    <div class="card card-compact">
+    <div class="card card-compact" data-letter-section="REFERRAL"{% if letter_type != "REFERRAL" %} hidden{% endif %}>
       <h3 class="card-title-sm mb-2">Khusus Surat Rujukan</h3>
       <div class="form-stack">
         <div class="form-group">

@@ -8,7 +8,9 @@ use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 use sqlx::{FromRow, SqlitePool};
 
-use crate::domain::{now_wib, today_wib, LetterType, Role, UserId, VisitId};
+use crate::domain::{
+    format_date_short_id, format_time_wib, now_wib, today_wib, LetterType, Role, UserId, VisitId,
+};
 use crate::error::AppError;
 use crate::modules::core_auth::repo as auth_repo;
 use crate::web::auth::{require_role, AuthUser};
@@ -187,9 +189,12 @@ fn letter_type_title(letter_type: LetterType) -> &'static str {
 }
 
 fn format_timestamp_display(raw: &str) -> String {
-    match (raw.get(..10), raw.get(11..16)) {
-        (Some(date), Some(time)) => format!("{date} {time}"),
-        _ => raw.to_string(),
+    let date = format_date_short_id(raw);
+    let time = format_time_wib(raw);
+    if time != "-" {
+        format!("{date} {time}")
+    } else {
+        date
     }
 }
 
@@ -247,7 +252,7 @@ fn parse_paper_mode(raw: Option<&str>) -> Result<(String, &'static str), AppErro
         .map(str::to_ascii_lowercase);
     match normalized.as_deref().unwrap_or("a4") {
         "a4" => Ok(("a4".to_string(), "print-a4 print-letter")),
-        "a5" => Ok(("a5".to_string(), "print-letter")),
+        "a5" => Ok(("a5".to_string(), "print-a5 print-letter")),
         _ => Err(AppError::Validation(
             "Ukuran kertas tidak dikenal. Pilih A4 atau A5.".to_string(),
         )),
@@ -574,7 +579,7 @@ async fn render_letter_form(
             queue_number: header.queue_number,
             rm_number: header.rm_number,
             patient_name: header.patient_name,
-            birth_date: header.birth_date,
+            birth_date: format_date_short_id(&header.birth_date),
             gender_label: gender_label(&header.gender),
             letter_type: form_state.letter_type,
             sick_days: form_state.sick_days,
@@ -761,12 +766,20 @@ async fn letter_print(
         paper_class,
         patient_name: row.patient_name,
         rm_number: row.rm_number,
-        birth_date: row.birth_date,
+        birth_date: format_date_short_id(&row.birth_date),
         gender_label: gender_label(&row.gender),
         patient_address: row.patient_address,
         sick_days,
-        start_date,
-        end_date,
+        start_date: if start_date.is_empty() {
+            start_date
+        } else {
+            format_date_short_id(&start_date)
+        },
+        end_date: if end_date.is_empty() {
+            end_date
+        } else {
+            format_date_short_id(&end_date)
+        },
         purpose,
         referral_target,
         referral_reason,
@@ -896,7 +909,7 @@ mod tests {
 
         let (p_a5, cls_a5) = parse_paper_mode(Some("A5")).expect("a5 paper");
         assert_eq!(p_a5, "a5");
-        assert_eq!(cls_a5, "print-letter");
+        assert_eq!(cls_a5, "print-a5 print-letter");
 
         assert!(matches!(
             parse_paper_mode(Some("thermal80")),

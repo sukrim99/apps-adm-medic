@@ -14,6 +14,7 @@ use tower::ServiceExt;
 struct SeededClinic {
     app: axum::Router,
     pool: SqlitePool,
+    patient_id: i64,
     visit_id: i64,
     visit_no_rx_id: i64,
     tariff_consult_id: i64,
@@ -165,6 +166,7 @@ async fn setup() -> SeededClinic {
     SeededClinic {
         app,
         pool,
+        patient_id: patient_id.0,
         visit_id: visit_id.0,
         visit_no_rx_id: visit_no_rx_id.0,
         tariff_consult_id,
@@ -246,7 +248,12 @@ async fn post_form(
 }
 
 async fn get_status(app: &axum::Router, uri: &str, cookie: &str) -> StatusCode {
-    app.clone()
+    get_text(app, uri, cookie).await.0
+}
+
+async fn get_text(app: &axum::Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+    let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(uri)
@@ -255,8 +262,18 @@ async fn get_status(app: &axum::Router, uri: &str, cookie: &str) -> StatusCode {
                 .unwrap(),
         )
         .await
-        .unwrap()
-        .status()
+        .unwrap();
+    let status = resp.status();
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    (status, body)
 }
 
 #[tokio::test]
@@ -544,4 +561,288 @@ async fn emr_without_prescription_jumps_to_dispensed_and_blocks_reedit() {
     // Editing a DISPENSED visit returns 409 Conflict
     let conflict = post_form(&clinic.app, &uri, &doc_cookie, body).await;
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn emr_history_rbac_and_full_read_only_view() {
+    let clinic = setup().await;
+    let (admin_cookie, _) = login(&clinic.app, "admin").await;
+    let (doc_cookie, doc_csrf) = login(&clinic.app, "dokter").await;
+    let (asst_cookie, asst_csrf) = login(&clinic.app, "asisten").await;
+    let (resep_cookie, _) = login(&clinic.app, "resep").await;
+
+    // Record vitals on visit 1 (weight only, no height -> verifies "60.5 kg / - cm")
+    let vitals_resp = post_form(
+        &clinic.app,
+        &format!("/vitals/{}", clinic.visit_id),
+        &asst_cookie,
+        format!(
+            "_csrf={asst_csrf}&systolic_mmhg=120&diastolic_mmhg=80&temperature_c=36.8&weight_kg=60.5&chief_complaint=Batuk+3+hari&allergies=Sulfa"
+        ),
+    )
+    .await;
+    assert_eq!(vitals_resp.status(), StatusCode::SEE_OTHER);
+
+    // Record SOAP + service + prescription on visit 1
+    let emr_resp = post_form(
+        &clinic.app,
+        &format!("/emr/{}", clinic.visit_id),
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&subjective=Batuk+kering+3+hari&objective=Faring+tenang&assessment=Bronkitis+akut&icd10_code=J20.9&plan=Banyak+minum+hangat&service_tariff_id={}&medicine_id={}&rx_qty=10&rx_dosage=3x1+sesudah+makan",
+            clinic.tariff_consult_id, clinic.med_paracetamol_id
+        ),
+    )
+    .await;
+    assert_eq!(emr_resp.status(), StatusCode::SEE_OTHER);
+
+    // Seed a medical letter & mark visit 1 PAID to verify document links
+    let doc_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'dokter';")
+        .fetch_one(&clinic.pool)
+        .await
+        .unwrap();
+    let letter_id = sqlx::query(
+        "INSERT INTO medical_letters (letter_number, visit_id, letter_type, purpose, issued_by, issued_at)
+         VALUES ('SKS/2026/12/001', ?1, 'HEALTH_CERT', 'Kontrol', ?2, ?3);",
+    )
+    .bind(clinic.visit_id)
+    .bind(doc_id)
+    .bind(now_wib())
+    .execute(&clinic.pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    sqlx::query("UPDATE visits SET status = 'PAID' WHERE id = ?1;")
+        .bind(clinic.visit_id)
+        .execute(&clinic.pool)
+        .await
+        .unwrap();
+
+    let history_uri = format!("/emr/history/{}", clinic.visit_id);
+
+    // Receptionist is strictly blocked with 403 Forbidden
+    assert_eq!(
+        get_status(&clinic.app, &history_uri, &resep_cookie).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Admin, Doctor, and Assistant can view complete read-only clinical history
+    for (label, cookie) in [
+        ("admin", &admin_cookie),
+        ("dokter", &doc_cookie),
+        ("asisten", &asst_cookie),
+    ] {
+        let (status, html) = get_text(&clinic.app, &history_uri, cookie).await;
+        assert_eq!(status, StatusCode::OK, "{label} GET {history_uri}");
+        assert!(html.contains("120/80 mmHg"), "{label} missing BP");
+        assert!(html.contains("60.5 kg / - cm"), "{label} missing BB/TB");
+        assert!(html.contains("Batuk kering 3 hari"), "{label} missing S");
+        assert!(html.contains("Faring tenang"), "{label} missing O");
+        assert!(html.contains("Bronkitis akut"), "{label} missing A");
+        assert!(html.contains("J20.9"), "{label} missing ICD-10");
+        assert!(html.contains("Banyak minum hangat"), "{label} missing P");
+        assert!(
+            html.contains("Konsultasi Dokter"),
+            "{label} missing service"
+        );
+        assert!(html.contains("Paracetamol 500mg"), "{label} missing rx med");
+        assert!(html.contains("10 tablet"), "{label} missing rx qty/unit");
+        assert!(html.contains("3x1 sesudah makan"), "{label} missing dosage");
+        assert!(
+            html.contains(&format!("/letters/{letter_id}/print")),
+            "{label} missing letter link"
+        );
+        assert!(
+            html.contains(&format!("/billing/{}/receipt", clinic.visit_id)),
+            "{label} missing receipt link"
+        );
+        let main_idx = html.find("<main").expect("main element");
+        let main_html = &html[main_idx..];
+        assert!(
+            !main_html.contains("<form"),
+            "{label} history detail must be read-only without edit forms inside <main>"
+        );
+    }
+
+    // Context-aware back links & safe fallback against invalid from_visit
+    let (st_v, html_v) = get_text(
+        &clinic.app,
+        &format!(
+            "/emr/history/{}?from=vitals&from_visit={}",
+            clinic.visit_id, clinic.visit_no_rx_id
+        ),
+        &asst_cookie,
+    )
+    .await;
+    assert_eq!(st_v, StatusCode::OK);
+    assert!(html_v.contains(&format!("/vitals/{}", clinic.visit_no_rx_id)));
+    assert!(html_v.contains("Kembali ke Pemeriksaan Awal"));
+
+    let (st_e, html_e) = get_text(
+        &clinic.app,
+        &format!(
+            "/emr/history/{}?from=emr&from_visit={}",
+            clinic.visit_id, clinic.visit_no_rx_id
+        ),
+        &doc_cookie,
+    )
+    .await;
+    assert_eq!(st_e, StatusCode::OK);
+    assert!(html_e.contains(&format!("/emr/{}", clinic.visit_no_rx_id)));
+    assert!(html_e.contains("Kembali ke Ruang Dokter"));
+
+    let (st_bad, html_bad) = get_text(
+        &clinic.app,
+        &format!("/emr/history/{}?from=vitals&from_visit=-5", clinic.visit_id),
+        &doc_cookie,
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::OK);
+    assert!(html_bad.contains(&format!("/patients/{}", clinic.patient_id)));
+    assert!(html_bad.contains("Kembali ke Profil Pasien"));
+
+    // Nonexistent visit -> 404
+    assert_eq!(
+        get_status(&clinic.app, "/emr/history/99999", &doc_cookie).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn emr_history_handles_partial_vitals_only_visit() {
+    let clinic = setup().await;
+    let (doc_cookie, _) = login(&clinic.app, "dokter").await;
+    let (asst_cookie, asst_csrf) = login(&clinic.app, "asisten").await;
+
+    // Record vitals ONLY without doctor SOAP
+    let vitals_resp = post_form(
+        &clinic.app,
+        &format!("/vitals/{}", clinic.visit_id),
+        &asst_cookie,
+        format!("_csrf={asst_csrf}&systolic_mmhg=118&diastolic_mmhg=76&weight_kg=55.0"),
+    )
+    .await;
+    assert_eq!(vitals_resp.status(), StatusCode::SEE_OTHER);
+
+    for (label, cookie) in [("dokter", &doc_cookie), ("asisten", &asst_cookie)] {
+        let (status, html) = get_text(
+            &clinic.app,
+            &format!("/emr/history/{}", clinic.visit_id),
+            cookie,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{label} partial visit history");
+        assert!(html.contains("118/76 mmHg"), "{label} missing vitals");
+        let main_idx = html.find("<main").expect("main element");
+        let main_lower = html[main_idx..].to_ascii_lowercase();
+        assert!(
+            main_lower.contains("belum"),
+            "{label} should show friendly notice when doctor SOAP is not recorded yet"
+        );
+    }
+}
+
+#[tokio::test]
+async fn emr_history_entry_points_patients_vitals_and_emr() {
+    let clinic = setup().await;
+    let (admin_cookie, _) = login(&clinic.app, "admin").await;
+    let (doc_cookie, doc_csrf) = login(&clinic.app, "dokter").await;
+    let (asst_cookie, asst_csrf) = login(&clinic.app, "asisten").await;
+    let (resep_cookie, _) = login(&clinic.app, "resep").await;
+
+    // Visit 1 has vitals + SOAP + Rx; Visit 2 remains REGISTERED
+    assert_eq!(
+        post_form(
+            &clinic.app,
+            &format!("/vitals/{}", clinic.visit_id),
+            &asst_cookie,
+            format!(
+                "_csrf={asst_csrf}&systolic_mmhg=122&diastolic_mmhg=82&temperature_c=37.1&weight_kg=62.0"
+            ),
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        post_form(
+            &clinic.app,
+            &format!("/emr/{}", clinic.visit_id),
+            &doc_cookie,
+            format!(
+                "_csrf={doc_csrf}&subjective=Pusing&objective=Stabil&assessment=Cephalgia&icd10_code=R51&plan=Istirahat&service_tariff_id={}&medicine_id={}&rx_qty=6&rx_dosage=3x1",
+                clinic.tariff_consult_id, clinic.med_paracetamol_id
+            ),
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // 1. Patient profile: Admin/Doctor/Assistant see "Lihat RM", Receptionist does not
+    let patient_uri = format!("/patients/{}", clinic.patient_id);
+    for (label, cookie) in [
+        ("admin", &admin_cookie),
+        ("dokter", &doc_cookie),
+        ("asisten", &asst_cookie),
+    ] {
+        let (st, html) = get_text(&clinic.app, &patient_uri, cookie).await;
+        assert_eq!(st, StatusCode::OK, "{label} GET {patient_uri}");
+        assert!(html.contains("Lihat RM"), "{label} missing Lihat RM link");
+        assert!(
+            html.contains(&format!("/emr/history/{}", clinic.visit_id)),
+            "{label} missing history URL"
+        );
+    }
+    let (resep_st, resep_html) = get_text(&clinic.app, &patient_uri, &resep_cookie).await;
+    assert_eq!(resep_st, StatusCode::OK);
+    assert!(
+        !resep_html.contains("Lihat RM"),
+        "receptionist must not see Lihat RM"
+    );
+    assert!(
+        !resep_html.contains("/emr/history/"),
+        "receptionist must not receive /emr/history link"
+    );
+
+    // 2. Vitals form on visit 2 shows "Riwayat RM" linking to visit 1
+    let vitals_uri = format!("/vitals/{}", clinic.visit_no_rx_id);
+    let (v_st, v_html) = get_text(&clinic.app, &vitals_uri, &asst_cookie).await;
+    assert_eq!(v_st, StatusCode::OK);
+    assert!(
+        v_html.contains("Riwayat RM"),
+        "vitals banner missing Riwayat RM"
+    );
+    assert!(
+        v_html.contains(&format!(
+            "/emr/history/{}?from=vitals&amp;from_visit={}",
+            clinic.visit_id, clinic.visit_no_rx_id
+        )),
+        "vitals Riwayat RM link missing expected query params"
+    );
+
+    // 3. Doctor EMR on visit 2 renders inline <details> prior clinical history
+    let emr_uri = format!("/emr/{}", clinic.visit_no_rx_id);
+    let (e_st, e_html) = get_text(&clinic.app, &emr_uri, &doc_cookie).await;
+    assert_eq!(e_st, StatusCode::OK);
+    assert!(
+        e_html.contains("<details"),
+        "EMR history panel missing <details>"
+    );
+    assert!(
+        e_html.contains("Cephalgia"),
+        "EMR history missing prior assessment"
+    );
+    assert!(
+        e_html.contains("TD 122/82 mmHg"),
+        "EMR history missing prior vitals"
+    );
+    assert!(
+        e_html.contains("Paracetamol 500mg"),
+        "EMR history missing prior prescription"
+    );
+    assert!(
+        e_html.contains(&format!("/emr/history/{}", clinic.visit_id)),
+        "EMR history missing full-screen link"
+    );
 }

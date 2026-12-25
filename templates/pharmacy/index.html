@@ -51,7 +51,7 @@
         <input id="qs_batch_number" name="batch_number" type="text" class="mono" required placeholder="Mis. B2026-01">
       </div>
       <div class="form-group">
-        <label for="qs_expiry_date">Tanggal Kedaluwarsa *</label>
+        <label for="qs_expiry_date">Tanggal Kedaluwarsa (ED) *</label>
         <input id="qs_expiry_date" name="expiry_date" type="date" required>
       </div>
       <div class="form-group">
@@ -63,7 +63,8 @@
         <input id="qs_buy_price" name="buy_price" type="number" min="0" class="mono" value="0">
       </div>
     </div>
-    <div class="form-actions form-actions-end">
+    <div class="form-actions form-actions-between">
+      <button type="button" class="btn btn-secondary btn-sm" data-close-panel="#quick-stock-in-panel">&larr; Kembali ke daftar</button>
       <button type="submit" class="btn btn-primary">Simpan Stok Masuk</button>
     </div>
   </form>
@@ -101,7 +102,8 @@
         <input id="em_min_stock" name="min_stock" type="number" min="0" class="mono" required>
       </div>
     </div>
-    <div class="form-actions form-actions-end">
+    <div class="form-actions form-actions-between">
+      <button type="button" class="btn btn-secondary btn-sm" data-close-panel="#edit-medicine-panel">&larr; Kembali ke daftar</button>
       <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
     </div>
   </form>
@@ -116,13 +118,14 @@
   </div>
   <form method="post" action="/pharmacy/medicines" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <p class="form-hint m-0">Kolom bertanda * wajib diisi; kolom lainnya bersifat opsional.</p>
     <div class="form-grid-3">
       <div class="form-group">
         <label for="name">Nama Obat *</label>
         <input id="name" name="name" type="text" required placeholder="Contoh: Paracetamol 500 mg">
       </div>
       <div class="form-group">
-        <label for="code">Kode Obat (Opsional)</label>
+        <label for="code">Kode Obat</label>
         <input id="code" name="code" type="text" class="mono" placeholder="Otomatis jika dikosongkan">
       </div>
       <div class="form-group">
@@ -134,11 +137,11 @@
         <input id="category" name="category" type="text" value="Umum">
       </div>
       <div class="form-group">
-        <label for="sell_price">Harga Jual (Rp)</label>
+        <label for="sell_price">Harga Jual (Rp) *</label>
         <input id="sell_price" name="sell_price" type="number" min="0" class="mono" required value="0">
       </div>
       <div class="form-group">
-        <label for="min_stock">Batas Stok Minimum</label>
+        <label for="min_stock">Batas Stok Minimum *</label>
         <input id="min_stock" name="min_stock" type="number" min="0" class="mono" required value="10">
       </div>
     </div>
@@ -154,7 +157,7 @@
     Antrean Resep ({{ pending_rx.len() }})
   </button>
   <button id="tab-btn-stok" type="button" class="tab-btn{% if active_tab == "stok" %} is-active{% endif %}" data-tab-btn="#tab-stok" role="tab" aria-controls="tab-stok" aria-selected="{% if active_tab == "stok" %}true{% else %}false{% endif %}" tabindex="{% if active_tab == "stok" %}0{% else %}-1{% endif %}">
-    Master Obat &amp; Batch FEFO ({{ medicines.len() }})
+    Stok &amp; Master Obat ({{ medicines.len() }})
   </button>
 </div>
 
@@ -263,7 +266,7 @@
     {% when None %}
     <div class="empty-state">
       <p class="empty-state-title">Belum ada resep yang dipilih</p>
-      <p class="page-subtitle">Pilih resep pasien dari panel kiri atau kelola stok obat pada tab Master Obat &amp; Batch FEFO.</p>
+      <p class="page-subtitle">Pilih resep pasien dari panel kiri atau kelola stok obat pada tab Stok &amp; Master Obat.</p>
     </div>
     {% endmatch %}
   </div>
@@ -287,7 +290,7 @@
     </article>
     <article class="stat-card">
       <div class="stat-head">
-        <h2 class="stat-label m-0">Batch Kedaluwarsa</h2>
+        <h2 class="stat-label m-0">Batch ED (Kedaluwarsa)</h2>
         <svg class="ico-lg ico-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
       </div>
       <div class="stat-value">{{ expired_stock_count }}</div>
@@ -304,7 +307,7 @@
   {% if !expiring_batches.is_empty() %}
   <section class="table-card">
     <div class="table-card-head">
-      <h2 class="card-title-sm">Perlu Perhatian: Batch Kedaluwarsa / &le; 60 Hari</h2>
+      <h2 class="card-title-sm">Perlu Perhatian: Batch ED / Segera ED (&le; 60 hari)</h2>
     </div>
     <div class="table-wrap">
       <table class="data-table">
@@ -312,7 +315,7 @@
           <tr>
             <th scope="col">Obat</th>
             <th scope="col">No. Batch</th>
-            <th scope="col">Kedaluwarsa</th>
+            <th scope="col">Tanggal ED</th>
             <th scope="col">Sisa</th>
             <th scope="col">Status</th>
           </tr>
@@ -326,9 +329,9 @@
             <td class="mono">{{ b.qty_remaining }} {{ b.unit }}</td>
             <td>
               {% if b.is_expired %}
-              <span class="badge badge-danger">Kedaluwarsa</span>
+              <span class="badge badge-danger">ED</span>
               {% else %}
-              <span class="badge badge-warning">Mendekati Exp</span>
+              <span class="badge badge-warning">Segera ED</span>
               {% endif %}
             </td>
           </tr>
@@ -339,11 +342,11 @@
   </section>
   {% endif %}
 
-  <section class="table-card">
+  <section id="med-table-section" class="table-card">
     <div class="table-card-head">
       <div>
-        <h2 class="card-title-sm">Daftar Master Obat &amp; Peringatan Stok</h2>
-        <span class="label-sm">Urutan Batch: FEFO (Kedaluwarsa Terdekat)</span>
+        <h2 class="card-title-sm">Daftar Stok &amp; Master Obat</h2>
+        <span class="label-sm">Urutan Batch: FEFO (ED Terdekat)</span>
       </div>
       <label for="med_search" class="sr-only">Cari master obat</label>
       <input id="med_search" type="search" class="search-sm" data-med-search data-search-focus placeholder="Cari nama, kode, atau kategori...">
@@ -386,7 +389,7 @@
               {% if m.is_low_stock %}
               <span class="badge badge-danger">Stok Kritis</span>
               {% else if m.is_expiring_soon %}
-              <span class="badge badge-warning">Mendekati Exp</span>
+              <span class="badge badge-warning">Segera ED</span>
               {% else %}
               <span class="badge badge-success">Stok Aman</span>
               {% endif %}

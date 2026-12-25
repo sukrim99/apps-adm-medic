@@ -6,7 +6,7 @@
     <h1 class="page-title">{{ name }} <span class="badge badge-brand mono">{{ code }}</span>{% if !is_active %} <span class="badge badge-neutral">Nonaktif</span>{% endif %}</h1>
     <p class="page-subtitle">{{ category }} &bull; Satuan: {{ unit }} &bull; Harga Jual: {{ sell_price_label }} &bull; Min. Stok: {{ min_stock }}</p>
   </div>
-  <a class="btn btn-secondary" href="/pharmacy?tab=stok">Kembali ke Farmasi</a>
+  <a class="btn btn-secondary" href="/pharmacy?tab=stok">Kembali ke Stok &amp; Master Obat</a>
 </div>
 
 {% if !is_active %}
@@ -18,6 +18,44 @@
 <div class="alert alert-danger" role="alert">{{ msg }}</div>
 {% when None %}
 {% endmatch %}
+
+<section class="table-card">
+  <div class="table-card-head">
+    <h2 class="card-title-sm">Daftar Batch Obat</h2>
+  </div>
+  {% if batches.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada batch tercatat</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Batch</th>
+          <th scope="col">Tanggal ED</th>
+          <th scope="col">Harga Beli</th>
+          <th scope="col">Awal</th>
+          <th scope="col">Sisa</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in batches %}
+        <tr>
+          <td><span class="batch-pill">{{ b.batch_number }}</span></td>
+          <td class="mono">{{ b.expiry_date }}</td>
+          <td class="mono">{{ b.buy_price_label }}</td>
+          <td class="mono">{{ b.qty_initial }}</td>
+          <td class="mono"><strong>{{ b.qty_remaining }} {{ unit }}</strong></td>
+          <td><span class="badge {{ b.badge_class }}">{{ b.status_label }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 
 {% if can_manage %}
 <div class="form-grid">
@@ -32,7 +70,7 @@
         <input id="batch_number" name="batch_number" type="text" class="mono" required placeholder="Mis. B2026-01"{% if !is_active %} disabled{% endif %}>
       </div>
       <div class="form-group">
-        <label for="expiry_date">Tanggal Kedaluwarsa</label>
+        <label for="expiry_date">Tanggal Kedaluwarsa (ED)</label>
         <input id="expiry_date" name="expiry_date" type="date" required{% if !is_active %} disabled{% endif %}>
       </div>
       <div class="form-grid">
@@ -73,7 +111,7 @@
           <label for="movement_type">Jenis Penyesuaian</label>
           <select id="movement_type" name="movement_type" required>
             <option value="ADJUSTMENT_OUT">Kurangi Stok (Opname / Rusak)</option>
-            <option value="EXPIRED_OUT">Keluarkan Stok Kedaluwarsa</option>
+            <option value="EXPIRED_OUT">Keluarkan Stok ED (Kedaluwarsa)</option>
             <option value="ADJUSTMENT_IN">Tambah Stok (Selisih Lebih)</option>
           </select>
         </div>
@@ -93,91 +131,7 @@
     {% endif %}
   </section>
 </div>
-
-<section class="card">
-  <div class="card-head">
-    <h2 class="card-title">Ubah Master Obat</h2>
-    {% if is_active %}
-    <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/deactivate" class="inline-form" data-confirm="Nonaktifkan obat ini? Riwayat resep lama tetap tersimpan.">
-      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-      <button type="submit" class="btn btn-warning-outline btn-sm">Nonaktifkan Obat</button>
-    </form>
-    {% else %}
-    <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/activate" class="inline-form">
-      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-      <button type="submit" class="btn btn-primary btn-sm">Aktifkan Kembali</button>
-    </form>
-    {% endif %}
-  </div>
-  <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/edit" class="form-stack">
-    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-    <input type="hidden" name="source" value="detail">
-    <div class="form-grid-3">
-      <div class="form-group span-2">
-        <label for="edit_name">Nama Obat *</label>
-        <input id="edit_name" name="name" type="text" required value="{{ name }}">
-      </div>
-      <div class="form-group">
-        <label for="edit_unit">Satuan *</label>
-        <input id="edit_unit" name="unit" type="text" required value="{{ unit }}">
-      </div>
-      <div class="form-group">
-        <label for="edit_category">Kategori</label>
-        <input id="edit_category" name="category" type="text" value="{{ category }}">
-      </div>
-      <div class="form-group">
-        <label for="edit_sell_price">Harga Jual (Rp)</label>
-        <input id="edit_sell_price" name="sell_price" type="number" min="0" class="mono" required value="{{ sell_price }}">
-      </div>
-      <div class="form-group">
-        <label for="edit_min_stock">Batas Stok Minimum</label>
-        <input id="edit_min_stock" name="min_stock" type="number" min="0" class="mono" required value="{{ min_stock }}">
-      </div>
-    </div>
-    <div class="form-actions form-actions-end">
-      <button type="submit" class="btn btn-primary">Simpan Perubahan Obat</button>
-    </div>
-  </form>
-</section>
 {% endif %}
-
-<section class="table-card">
-  <div class="table-card-head">
-    <h2 class="card-title-sm">Daftar Batch Obat</h2>
-  </div>
-  {% if batches.is_empty() %}
-  <div class="empty-state">
-    <p class="empty-state-title">Belum ada batch tercatat</p>
-  </div>
-  {% else %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th scope="col">No. Batch</th>
-          <th scope="col">Kedaluwarsa</th>
-          <th scope="col">Harga Beli</th>
-          <th scope="col">Awal</th>
-          <th scope="col">Sisa</th>
-          <th scope="col">Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for b in batches %}
-        <tr>
-          <td><span class="batch-pill">{{ b.batch_number }}</span></td>
-          <td class="mono">{{ b.expiry_date }}</td>
-          <td class="mono">{{ b.buy_price_label }}</td>
-          <td class="mono">{{ b.qty_initial }}</td>
-          <td class="mono"><strong>{{ b.qty_remaining }} {{ unit }}</strong></td>
-          <td><span class="badge {{ b.badge_class }}">{{ b.status_label }}</span></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-</section>
 
 <section class="table-card">
   <div class="table-card-head">
@@ -216,4 +170,56 @@
   </div>
   {% endif %}
 </section>
+
+{% if can_manage %}
+<details class="card">
+  <summary class="card-title-sm details-summary">Ubah Master Obat &amp; Status Aktif</summary>
+  <div class="form-stack mt-3">
+    <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/edit" class="form-stack">
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+      <input type="hidden" name="source" value="detail">
+      <div class="form-grid-3">
+        <div class="form-group span-2">
+          <label for="edit_name">Nama Obat *</label>
+          <input id="edit_name" name="name" type="text" required value="{{ name }}">
+        </div>
+        <div class="form-group">
+          <label for="edit_unit">Satuan *</label>
+          <input id="edit_unit" name="unit" type="text" required value="{{ unit }}">
+        </div>
+        <div class="form-group">
+          <label for="edit_category">Kategori</label>
+          <input id="edit_category" name="category" type="text" value="{{ category }}">
+        </div>
+        <div class="form-group">
+          <label for="edit_sell_price">Harga Jual (Rp)</label>
+          <input id="edit_sell_price" name="sell_price" type="number" min="0" class="mono" required value="{{ sell_price }}">
+        </div>
+        <div class="form-group">
+          <label for="edit_min_stock">Batas Stok Minimum</label>
+          <input id="edit_min_stock" name="min_stock" type="number" min="0" class="mono" required value="{{ min_stock }}">
+        </div>
+      </div>
+      <div class="form-actions form-actions-end">
+        <button type="submit" class="btn btn-primary">Simpan Perubahan Obat</button>
+      </div>
+    </form>
+
+    <div class="card-section toolbar">
+      <p class="text-muted m-0">{% if is_active %}Nonaktifkan obat jika tidak lagi dipakai. Riwayat resep lama tetap tersimpan.{% else %}Aktifkan kembali obat agar bisa diresepkan dan ditambah stoknya.{% endif %}</p>
+      {% if is_active %}
+      <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/deactivate" class="inline-form" data-confirm="Nonaktifkan obat ini? Riwayat resep lama tetap tersimpan.">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <button type="submit" class="btn btn-warning-outline btn-sm">Nonaktifkan Obat</button>
+      </form>
+      {% else %}
+      <form method="post" action="/pharmacy/medicines/{{ medicine_id }}/activate" class="inline-form">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <button type="submit" class="btn btn-primary btn-sm">Aktifkan Kembali</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</details>
+{% endif %}
 {% endblock %}
