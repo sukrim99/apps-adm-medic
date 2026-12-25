@@ -71,11 +71,14 @@ struct PatientListItem {
 }
 
 struct VisitHistoryView {
+    visit_id: i64,
     visit_date: String,
     queue_number: String,
     status_label: &'static str,
     badge_class: &'static str,
     chief_complaint: String,
+    is_paid: bool,
+    latest_letter_id: Option<i64>,
 }
 
 #[derive(Template)]
@@ -399,11 +402,14 @@ async fn render_detail(
         .map(|v| {
             let st = VisitStatus::parse(&v.status).unwrap_or(VisitStatus::Registered);
             VisitHistoryView {
+                visit_id: v.visit_id,
                 visit_date: v.visit_date,
                 queue_number: v.queue_number,
                 status_label: st.display_id(),
                 badge_class: st.badge_class(),
                 chief_complaint: v.chief_complaint,
+                is_paid: st == VisitStatus::Paid,
+                latest_letter_id: v.latest_letter_id,
             }
         })
         .collect();

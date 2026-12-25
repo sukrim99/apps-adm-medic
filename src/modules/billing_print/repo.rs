@@ -272,26 +272,21 @@ pub async fn pay_invoice(
         ));
     }
 
-    let existing_invoice: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, status FROM invoices WHERE visit_id = ?1;")
+    let existing_invoice: Option<(i64, String, String)> =
+        sqlx::query_as("SELECT id, invoice_number, status FROM invoices WHERE visit_id = ?1;")
             .bind(visit_id.0)
             .fetch_optional(&mut *tx)
             .await?;
 
-    let invoice_id = match existing_invoice {
-        Some((id, status_raw)) => {
+    let (invoice_id, invoice_number) = match existing_invoice {
+        Some((id, inv_no, status_raw)) => {
             let status = InvoiceStatus::parse(&status_raw)
                 .ok_or_else(|| AppError::Internal("Status tagihan tidak dikenali.".to_string()))?;
             match status {
-                InvoiceStatus::Unpaid => id,
+                InvoiceStatus::Unpaid | InvoiceStatus::Void => (id, inv_no),
                 InvoiceStatus::Paid => {
                     return Err(AppError::Conflict(
                         "Tagihan untuk kunjungan ini sudah lunas.".to_string(),
-                    ));
-                }
-                InvoiceStatus::Void => {
-                    return Err(AppError::Conflict(
-                        "Tagihan untuk kunjungan ini sudah dibatalkan.".to_string(),
                     ));
                 }
             }
@@ -326,7 +321,7 @@ pub async fn pay_invoice(
             .bind(&now)
             .execute(&mut *tx)
             .await?;
-            res.last_insert_rowid()
+            (res.last_insert_rowid(), invoice_number)
         }
     };
 
@@ -351,7 +346,7 @@ pub async fn pay_invoice(
              status = 'PAID',
              cashier_id = ?7,
              paid_at = ?8
-         WHERE id = ?9 AND status = 'UNPAID';",
+         WHERE id = ?9 AND status IN ('UNPAID', 'VOID');",
     )
     .bind(subtotal)
     .bind(discount_amount)
@@ -385,8 +380,7 @@ pub async fn pay_invoice(
     }
 
     let summary = format!(
-        "Pembayaran tagihan kunjungan #{} selesai ({})",
-        visit_id.0,
+        "Pembayaran {invoice_number} selesai (metode={}, total=Rp {total_amount})",
         method.as_str()
     );
     sqlx::query(
@@ -407,6 +401,136 @@ pub async fn pay_invoice(
         total_amount,
         change_amount,
     })
+}
+
+pub async fn void_invoice(
+    pool: &SqlitePool,
+    visit_id: VisitId,
+    reason: &str,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    let trimmed_reason = reason.trim();
+    if trimmed_reason.is_empty() {
+        return Err(AppError::Validation(
+            "Alasan pembatalan pembayaran wajib diisi.".to_string(),
+        ));
+    }
+
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let visit_status_raw: Option<String> =
+        sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+            .bind(visit_id.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(visit_status_str) = visit_status_raw else {
+        return Err(AppError::NotFound(
+            "Data kunjungan tidak ditemukan.".to_string(),
+        ));
+    };
+
+    let current_visit_status = VisitStatus::parse(&visit_status_str)
+        .ok_or_else(|| AppError::Internal("Status kunjungan tidak dikenali.".to_string()))?;
+    if current_visit_status != VisitStatus::Paid {
+        return Err(AppError::Conflict(
+            "Hanya pembayaran untuk kunjungan berstatus Selesai (Lunas) yang dapat dibatalkan."
+                .to_string(),
+        ));
+    }
+
+    #[derive(FromRow)]
+    struct InvoiceForVoidRow {
+        id: i64,
+        invoice_number: String,
+        status: String,
+        payment_method: Option<String>,
+        total_amount: i64,
+        discount_amount: i64,
+        paid_amount: i64,
+        change_amount: i64,
+        cashier_id: Option<i64>,
+    }
+
+    let invoice_row = sqlx::query_as::<_, InvoiceForVoidRow>(
+        "SELECT id, invoice_number, status, payment_method, total_amount,
+                discount_amount, paid_amount, change_amount, cashier_id
+         FROM invoices WHERE visit_id = ?1;",
+    )
+    .bind(visit_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(inv) = invoice_row else {
+        return Err(AppError::Conflict(
+            "Tagihan untuk kunjungan ini belum ditemukan.".to_string(),
+        ));
+    };
+
+    let invoice_status = InvoiceStatus::parse(&inv.status)
+        .ok_or_else(|| AppError::Internal("Status tagihan tidak dikenali.".to_string()))?;
+    if invoice_status != InvoiceStatus::Paid {
+        return Err(AppError::Conflict(
+            "Hanya tagihan berstatus Lunas yang dapat dibatalkan.".to_string(),
+        ));
+    }
+
+    let old_method = inv.payment_method.unwrap_or_else(|| "-".to_string());
+    let old_cashier_label = match inv.cashier_id {
+        Some(id) => format!("#{id}"),
+        None => "-".to_string(),
+    };
+
+    let inv_upd = sqlx::query(
+        "UPDATE invoices
+         SET status = 'VOID',
+             paid_amount = 0,
+             change_amount = 0,
+             payment_method = NULL,
+             paid_at = NULL,
+             cashier_id = NULL
+         WHERE id = ?1 AND status = 'PAID';",
+    )
+    .bind(inv.id)
+    .execute(&mut *tx)
+    .await?;
+    if inv_upd.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Status tagihan berubah saat dibatalkan. Silakan muat ulang halaman.".to_string(),
+        ));
+    }
+
+    let visit_upd = sqlx::query(
+        "UPDATE visits SET status = 'DISPENSED', updated_at = ?1 WHERE id = ?2 AND status = 'PAID';",
+    )
+    .bind(&now)
+    .bind(visit_id.0)
+    .execute(&mut *tx)
+    .await?;
+    if visit_upd.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Status kunjungan berubah saat pembayaran dibatalkan. Silakan muat ulang halaman."
+                .to_string(),
+        ));
+    }
+
+    // Structured PHI-free summary: never store free-text reason in immutable audit_logs.
+    let summary = format!(
+        "Pembayaran {} dibatalkan untuk koreksi (metode={old_method}, total=Rp {}, diskon=Rp {}, bayar=Rp {}, kembali=Rp {}, kasir={old_cashier_label})",
+        inv.invoice_number, inv.total_amount, inv.discount_amount, inv.paid_amount, inv.change_amount
+    );
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'INVOICE_VOID', 'invoice', ?2, ?3, ?4);",
+    )
+    .bind(actor_id.0)
+    .bind(inv.id)
+    .bind(&summary)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn list_service_tariffs(pool: &SqlitePool) -> Result<Vec<ServiceTariffRow>, AppError> {

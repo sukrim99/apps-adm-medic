@@ -123,3 +123,17 @@
 
 ### Checkpoint 3: Rilis V1
 - [x] Semua acceptance criteria di `docs/PRD.md` terverifikasi dan seluruh test suite hijau.
+
+## Pembaruan Branch `v1.6` (Tanpa Tahap 3 Supabase)
+
+- [x] **RBAC V2 & Stitch UI** (selaras `docs/PLAN_V2_PATCH_CLOUD_DESKTOP.md` Tahap 1–2): Admin & Dokter akses penuh; Asisten farmasi penuh; Resepsionis dibatasi `403`.
+- [x] **Reset Kata Sandi Staf** (`/admin/users/{id}/reset-password`) dengan cabut sesi lama + audit `USER_PASSWORD_RESET`.
+- [x] **Rate Limit Login** (`LoginRateLimiter`: maks. 5 gagal / 15 menit -> HTTP `429` + audit `LOGIN_RATE_LIMITED`).
+- [x] **Koreksi / Void Pembayaran Kasir** (`/billing/{visit_id}/void`) berjejak audit `INVOICE_VOID` dan mendukung pembayaran ulang.
+- [x] **Safe Backup Restore** (`/admin/backup/restore/{filename}` & `/cancel`): uji integritas read-only, snapshot `pre-restore-*.db`, diterapkan aman saat startup via `apply_pending_restore`.
+- [x] **Pencarian Cepat Master Obat** di `/pharmacy?tab=stok` & **Cetak Ulang Struk/Surat** di `/patients/{id}`.
+- [x] **System Tray Launcher Desktop Windows** (`src/launcher/mod.rs`, `src/main.rs`): tanpa jendela terminal di rilis, tray menu Bahasa Indonesia, auto-buka browser, *single-instance guard*, deteksi IPv4 LAN offline.
+- [x] **Pemadatan Aset:** Total CSS `23.09 KB / 25 KB`, Total JS `14.30 KB / 20 KB` (`CONSTRAINTS.md` tidak dilonggarkan).
+- [x] **Identitas Visual Brand:** 3 font lokal variable `.woff2`, logo ikon saja (`logo-adm-medic.png`, `favicon.png`, `logo-paper-cop.png`), MIME `font/woff2`, cache-buster seragam, dan test aset embed (`tests/static_assets.rs`).
+- [x] **Dokumentasi & Peta Kode:** seluruh `docs/` dan `README.md` diselaraskan ke `v1.6`; knowledge graph Graphify dibangun di `graphify-out/` (lokal, tidak di-commit).
+- [ ] **Berikutnya (opsional):** ikon System Tray / file `.exe` memakai logo brand (butuh `.ico` + `build.rs`), halaman 404 rute tak dikenal memakai `error.html`, eksekusi `docs/PLAN_UX_AUDIT_V1_7.md`.

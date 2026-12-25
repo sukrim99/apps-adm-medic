@@ -272,3 +272,61 @@ async fn patients_rm_search_queue_cancel_and_rbac() {
     .await;
     assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn patient_detail_shows_reprint_links_for_paid_visit_and_letter() {
+    let (app, pool) = setup().await;
+    let (doc_cookie, doc_csrf) = login(&app, "dokter").await;
+
+    let created = post_form(
+        &app,
+        "/patients",
+        &doc_cookie,
+        format!("_csrf={doc_csrf}&full_name=Pasien+Cetak&birth_date=1992-01-15&gender=P"),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+
+    let today = apps_adm_medic::domain::today_wib();
+    let now = apps_adm_medic::domain::now_wib();
+    let doc_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'dokter';")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let visit_id = sqlx::query(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+         VALUES (?1, 'A-099', 1, 'PAID', 'Kontrol', ?2, ?3, ?3);",
+    )
+    .bind(&today)
+    .bind(doc_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let letter_id = sqlx::query(
+        "INSERT INTO medical_letters (letter_number, visit_id, letter_type, sick_days, start_date, end_date, issued_by, issued_at)
+         VALUES ('SKD-20261224-001', ?1, 'SICK_LEAVE', 2, ?2, ?2, ?3, ?4);",
+    )
+    .bind(visit_id)
+    .bind(&today)
+    .bind(doc_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let (status, html) = get_text(&app, "/patients/1", &doc_cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains(&format!("/billing/{visit_id}/receipt")),
+        "expected receipt reprint link for PAID visit"
+    );
+    assert!(
+        html.contains(&format!("/letters/{letter_id}/print")),
+        "expected letter reprint link when medical letter exists"
+    );
+}

@@ -25,6 +25,21 @@
 
 <div class="split-7-5">
   <div class="section-spacer">
+    {% match pending_restore_file %}
+    {% when Some with (fname) %}
+    <div class="alert alert-warning" role="alert">
+      <div class="alert-body">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span>Pemulihan dari <strong>{{ fname }}</strong> sudah diverifikasi dan akan diterapkan saat aplikasi ditutup lalu dibuka kembali.</span>
+      </div>
+      <form method="post" action="/admin/backup/restore/cancel" class="inline-form">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <button type="submit" class="btn btn-secondary btn-sm" aria-label="Batalkan pemulihan dari {{ fname }}">Batalkan Pemulihan</button>
+      </form>
+    </div>
+    {% when None %}
+    {% endmatch %}
+
     <section class="card form-stack">
       <div class="card-head" style="margin-bottom:0;">
         <h2 class="card-title">Status Cadangan Terakhir</h2>
@@ -75,7 +90,13 @@
               <td class="text-right mono">{{ f.size_kb }} KB</td>
               <td class="mono text-muted">{{ f.modified_display }}</td>
               <td class="text-right">
-                <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}" aria-label="Unduh file {{ f.filename }}">Unduh</a>
+                <div class="quick-actions" style="justify-content:flex-end;">
+                  <a class="btn btn-secondary btn-sm" href="/admin/backup/download/{{ f.filename }}" aria-label="Unduh file {{ f.filename }}">Unduh</a>
+                  <form method="post" action="/admin/backup/restore/{{ f.filename }}" class="inline-form" data-confirm="Pulihkan data klinik dari {{ f.filename }}? Cadangan pengaman otomatis akan dibuat terlebih dahulu.">
+                    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+                    <button type="submit" class="btn btn-secondary btn-sm" aria-label="Pulihkan dari {{ f.filename }}">Pulihkan</button>
+                  </form>
+                </div>
               </td>
             </tr>
             {% endfor %}
@@ -105,7 +126,7 @@
       </div>
     </div>
     <div class="alert alert-info" role="status">
-      <span>Sistem menjalankan pencadangan otomatis harian dengan retensi otomatis <strong>30 hari terakhir</strong>. File lebih lama dari 30 hari dibersihkan otomatis agar ruang penyimpanan tetap lega.</span>
+      <span>Sistem menjalankan pencadangan otomatis harian dengan penyimpanan otomatis selama <strong>30 hari terakhir</strong>. File lebih lama dari 30 hari dibersihkan otomatis agar ruang penyimpanan tetap lega.</span>
     </div>
     <a class="btn btn-secondary" href="/reports">Kembali ke Laporan</a>
   </aside>

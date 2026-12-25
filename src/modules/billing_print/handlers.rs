@@ -36,6 +36,13 @@ pub struct PayForm {
 }
 
 #[derive(Deserialize)]
+pub struct VoidInvoiceForm {
+    #[serde(rename = "_csrf")]
+    csrf: Option<String>,
+    reason: String,
+}
+
+#[derive(Deserialize)]
 pub struct NewTariffForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
@@ -94,6 +101,7 @@ struct BillingPayTemplate {
     flash_message: Option<FlashMessage>,
     form_error: Option<String>,
     can_pay: bool,
+    can_void: bool,
     visit_id: i64,
     invoice_number: String,
     queue_number: String,
@@ -216,6 +224,11 @@ fn flash_from_code(code: Option<&str>) -> Option<FlashMessage> {
         Some("paid") => Some(FlashMessage {
             kind: "success",
             text: "Pembayaran berhasil disimpan. Struk siap dicetak.".to_string(),
+        }),
+        Some("voided") => Some(FlashMessage {
+            kind: "success",
+            text: "Pembayaran dibatalkan untuk koreksi. Anda dapat memproses pembayaran ulang."
+                .to_string(),
         }),
         Some("created") => Some(FlashMessage {
             kind: "success",
@@ -359,11 +372,22 @@ async fn render_pay(
     let can_pay = can_accept_payment(user.role)
         && matches!(visit_status_enum, VisitStatus::Dispensed)
         && !is_paid;
+    let can_void = matches!(user.role, Role::Admin | Role::Doctor);
 
     let clinic_name = load_clinic_name(&state.pool).await?;
     let today = today_wib();
     let gender_age = format_gender_age(&header.gender, &header.birth_date, &today);
-    let invoice_status_label = if is_paid { "Lunas" } else { "Belum Lunas" };
+    let invoice_status_label = match invoice_status_enum {
+        Some(InvoiceStatus::Paid) => "Lunas",
+        Some(InvoiceStatus::Void) => "Dibatalkan (Koreksi)",
+        Some(InvoiceStatus::Unpaid) | None => {
+            if is_paid {
+                "Lunas"
+            } else {
+                "Belum Lunas"
+            }
+        }
+    };
 
     Ok((
         status,
@@ -372,6 +396,7 @@ async fn render_pay(
             flash_message,
             form_error,
             can_pay,
+            can_void,
             visit_id: header.visit_id,
             invoice_number: header.invoice_number.unwrap_or_else(|| "-".to_string()),
             queue_number: header.queue_number,
@@ -531,6 +556,46 @@ pub async fn billing_pay(
                 None,
                 Some(msg),
                 make_override(),
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub async fn billing_void(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(visit_id): Path<i64>,
+    Form(form): Form<VoidInvoiceForm>,
+) -> Result<Response, AppError> {
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
+    verify_csrf(&user, &headers, form.csrf.as_deref())?;
+
+    match repo::void_invoice(&state.pool, VisitId(visit_id), &form.reason, user.user_id).await {
+        Ok(()) => Ok(Redirect::to(&format!("/billing/{visit_id}?msg=voided")).into_response()),
+        Err(AppError::Validation(msg)) => {
+            render_pay(
+                &state,
+                &user,
+                VisitId(visit_id),
+                StatusCode::BAD_REQUEST,
+                None,
+                Some(msg),
+                None,
+            )
+            .await
+        }
+        Err(AppError::Conflict(msg)) => {
+            render_pay(
+                &state,
+                &user,
+                VisitId(visit_id),
+                StatusCode::CONFLICT,
+                None,
+                Some(msg),
+                None,
             )
             .await
         }

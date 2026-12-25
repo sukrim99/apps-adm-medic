@@ -15,6 +15,8 @@ pub enum AppError {
     NotFound(String),
     #[error("Konflik data: {0}")]
     Conflict(String),
+    #[error("Terlalu banyak percobaan: {0}")]
+    TooManyRequests(String),
     #[error("Token keamanan sesi tidak valid")]
     CsrfInvalid,
     #[error("Kesalahan database: {0}")]
@@ -71,6 +73,13 @@ impl IntoResponse for AppError {
                 "/",
                 "Kembali ke Beranda",
             ),
+            AppError::TooManyRequests(msg) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Terlalu Banyak Percobaan",
+                msg,
+                "/login",
+                "Halaman Masuk",
+            ),
             AppError::CsrfInvalid => (
                 StatusCode::FORBIDDEN,
                 "Permintaan Tidak Valid",
@@ -79,7 +88,25 @@ impl IntoResponse for AppError {
                 "Kembali ke Beranda",
             ),
             AppError::Database(err) => {
-                tracing::error!(error_kind = ?err, "database error occurred");
+                let db_code = match &err {
+                    sqlx::Error::Database(db) => db.code().map(|c| c.to_string()),
+                    _ => None,
+                };
+                let error_category = match &err {
+                    sqlx::Error::RowNotFound => "row_not_found",
+                    sqlx::Error::PoolTimedOut => "pool_timed_out",
+                    sqlx::Error::PoolClosed => "pool_closed",
+                    sqlx::Error::Database(_) => "database",
+                    sqlx::Error::Io(_) => "io",
+                    sqlx::Error::Protocol(_) => "protocol",
+                    sqlx::Error::Decode(_) => "decode",
+                    _ => "other",
+                };
+                tracing::error!(
+                    error_category,
+                    db_code = db_code.as_deref().unwrap_or("none"),
+                    "database error occurred"
+                );
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Gangguan Penyimpanan Data",

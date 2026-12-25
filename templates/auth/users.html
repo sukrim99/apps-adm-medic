@@ -24,7 +24,7 @@
   <div class="card-head">
     <h2 class="card-title">Tambah Akun Staf Baru</h2>
     <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#add-user-panel" aria-label="Tutup form tambah akun">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
   {% match form_error %}
@@ -64,6 +64,27 @@
   </form>
 </section>
 
+<section id="reset-password-panel" class="card card-accent" role="region" aria-labelledby="rp_heading" hidden>
+  <div class="card-head">
+    <h2 id="rp_heading" class="card-title">Atur Ulang Kata Sandi Staf &mdash; <span data-reset-user-label></span></h2>
+    <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#reset-password-panel" aria-label="Tutup form reset kata sandi">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form id="reset-password-form" method="post" action="/admin/users/0/reset-password" class="form-stack">
+    <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <div class="form-group">
+      <label for="rp_new_password">Kata Sandi Baru</label>
+      <input id="rp_new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="rp_hint">
+      <span id="rp_hint" class="form-hint">Minimal 8 karakter. Pengguna yang sedang masuk akan otomatis keluar.</span>
+    </div>
+    <div class="form-actions form-actions-end">
+      <button type="button" class="btn btn-secondary" data-close-panel="#reset-password-panel">Batal</button>
+      <button type="submit" class="btn btn-primary">Simpan Kata Sandi Baru</button>
+    </div>
+  </form>
+</section>
+
 <section class="table-card">
   <div class="table-card-head">
     <h2 class="card-title-sm">Daftar Akun Staf</h2>
@@ -97,14 +118,17 @@
             {% if u.is_self %}
             <span class="form-hint">Akun Anda</span>
             {% else %}
-            <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form">
-              <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-              {% if u.is_active %}
-              <button type="submit" class="btn btn-secondary btn-sm" aria-label="Nonaktifkan akun {{ u.full_name }}">Nonaktifkan</button>
-              {% else %}
-              <button type="submit" class="btn btn-primary btn-sm" aria-label="Aktifkan akun {{ u.full_name }}">Aktifkan</button>
-              {% endif %}
-            </form>
+            <div class="quick-actions" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-secondary btn-sm" data-reset-user data-id="{{ u.id }}" data-name="{{ u.full_name }}" aria-controls="reset-password-panel" aria-label="Atur ulang kata sandi {{ u.full_name }}">Atur Ulang Sandi</button>
+              <form method="post" action="/admin/users/{{ u.id }}/toggle" class="inline-form">
+                <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+                {% if u.is_active %}
+                <button type="submit" class="btn btn-secondary btn-sm" aria-label="Nonaktifkan akun {{ u.full_name }}">Nonaktifkan</button>
+                {% else %}
+                <button type="submit" class="btn btn-primary btn-sm" aria-label="Aktifkan akun {{ u.full_name }}">Aktifkan</button>
+                {% endif %}
+              </form>
+            </div>
             {% endif %}
           </td>
         </tr>

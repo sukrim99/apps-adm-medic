@@ -329,7 +329,7 @@ async fn cash_payment_calculates_discount_change_updates_status_and_audits_witho
         .unwrap();
     assert_eq!(visit_status, "PAID");
 
-    // Audit log recorded without PHI
+    // Audit log recorded without PHI and includes invoice number & total
     let summary: String = sqlx::query_scalar(
         "SELECT summary FROM audit_logs WHERE action = 'INVOICE_PAY' AND entity_id = ?1;",
     )
@@ -337,6 +337,8 @@ async fn cash_payment_calculates_discount_change_updates_status_and_audits_witho
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert!(summary.contains("INV-"));
+    assert!(summary.contains("total=Rp 60000"));
     assert!(!summary.contains("Budi"));
     assert!(!summary.contains("Santoso"));
     assert!(!summary.contains("RM-000001"));
@@ -628,4 +630,146 @@ async fn rbac_csrf_and_tariff_management_enforced() {
             .await
             .unwrap();
     assert_eq!(tariff_audit_after_doc, 2);
+}
+
+#[tokio::test]
+async fn void_paid_invoice_reopens_visit_audits_and_allows_repayment_with_rbac() {
+    let (app, pool, admin_id) = setup().await;
+    let (admin_cookie, admin_csrf) = login(&app, "admin").await;
+    let (doctor_cookie, doctor_csrf) = login(&app, "dokter").await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+    let (asisten_cookie, asisten_csrf) = login(&app, "asisten").await;
+
+    let (visit_id, invoice_id) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-007",
+        "Rahasia Nama Pasien",
+        "RM-000007",
+        "DISPENSED",
+    )
+    .await;
+
+    // Initial payment via CASH
+    let pay_resp = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=CASH&paid_amount=65000"),
+    )
+    .await;
+    assert_eq!(pay_resp.status(), StatusCode::SEE_OTHER);
+
+    // Receptionist and Assistant cannot void (403)
+    for (cookie, csrf) in [
+        (&resep_cookie, &resep_csrf),
+        (&asisten_cookie, &asisten_csrf),
+    ] {
+        assert_eq!(
+            post_form(
+                &app,
+                &format!("/billing/{visit_id}/void"),
+                cookie,
+                format!("_csrf={csrf}&reason=Salah+metode"),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // Empty reason -> 400
+    assert_eq!(
+        post_form(
+            &app,
+            &format!("/billing/{visit_id}/void"),
+            &admin_cookie,
+            format!("_csrf={admin_csrf}&reason=+++"),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Admin voids payment -> 303 redirect to ?msg=voided
+    let void_resp = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&reason=Salah+pilih+metode+bayar"),
+    )
+    .await;
+    assert_eq!(void_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        void_resp.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        format!("/billing/{visit_id}?msg=voided")
+    );
+
+    // Visit is DISPENSED again, invoice is VOID with reset payment fields
+    let visit_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(visit_status, "DISPENSED");
+
+    let (inv_status, paid_amt, change_amt, method_opt): (String, i64, i64, Option<String>) =
+        sqlx::query_as(
+            "SELECT status, paid_amount, change_amount, payment_method FROM invoices WHERE id = ?1;",
+        )
+        .bind(invoice_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(inv_status, "VOID");
+    assert_eq!(paid_amt, 0);
+    assert_eq!(change_amt, 0);
+    assert!(method_opt.is_none());
+
+    // Audit INVOICE_VOID recorded with structured fields only (no free-text reason or PHI)
+    let summary: String = sqlx::query_scalar(
+        "SELECT summary FROM audit_logs WHERE action = 'INVOICE_VOID' AND entity_id = ?1;",
+    )
+    .bind(invoice_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(summary.contains("metode=CASH"));
+    assert!(summary.contains("total=Rp 65000"));
+    assert!(summary.contains("diskon=Rp 0"));
+    assert!(summary.contains("bayar=Rp 65000"));
+    assert!(summary.contains("kembali=Rp 0"));
+    assert!(summary.contains("kasir=#"));
+    assert!(!summary.contains("Salah pilih metode bayar"));
+    assert!(!summary.contains("Rahasia Nama Pasien"));
+    assert!(!summary.contains("Demam"));
+
+    // Repay with QRIS -> succeeds and becomes PAID
+    let repay_resp = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=QRIS&paid_amount=65000"),
+    )
+    .await;
+    assert_eq!(repay_resp.status(), StatusCode::SEE_OTHER);
+
+    let (inv_status2, method2): (String, String) =
+        sqlx::query_as("SELECT status, payment_method FROM invoices WHERE id = ?1;")
+            .bind(invoice_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(inv_status2, "PAID");
+    assert_eq!(method2, "QRIS");
+
+    // Doctor can also void
+    let doc_void = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &doctor_cookie,
+        format!("_csrf={doctor_csrf}&reason=Koreksi+oleh+dokter"),
+    )
+    .await;
+    assert_eq!(doc_void.status(), StatusCode::SEE_OTHER);
 }

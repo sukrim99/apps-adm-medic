@@ -96,6 +96,20 @@
       <a class="btn btn-secondary btn-block" href="/billing/{{ visit_id }}/receipt?mode=thermal58">Cetak Struk Thermal 58mm</a>
       <a class="btn btn-secondary btn-block" href="/billing/{{ visit_id }}/receipt?mode=a4">Cetak Kwitansi A4</a>
     </div>
+    {% if can_void %}
+    <details class="mt-2">
+      <summary class="details-summary">Batalkan / Koreksi Pembayaran</summary>
+      <form method="post" action="/billing/{{ visit_id }}/void" class="form-stack mt-2" data-confirm="Batalkan pembayaran lunas ini untuk dikoreksi ulang?">
+        <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        <div class="form-group">
+          <label for="void_reason">Alasan Pembatalan *</label>
+          <input id="void_reason" name="reason" type="text" required aria-describedby="void_reason_hint" placeholder="Mis. Salah pilih metode bayar atau diskon">
+          <span id="void_reason_hint" class="form-hint">Tagihan kembali belum lunas. Jangan tulis nama atau data medis pasien.</span>
+        </div>
+        <button type="submit" class="btn btn-danger btn-block">Batalkan Pembayaran</button>
+      </form>
+    </details>
+    {% endif %}
   </section>
   {% else if can_pay %}
   <section class="card">

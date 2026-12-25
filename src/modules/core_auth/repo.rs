@@ -306,6 +306,50 @@ pub async fn toggle_user_active(
     Ok(next_active == 1)
 }
 
+pub async fn reset_user_password(
+    pool: &SqlitePool,
+    target_user_id: UserId,
+    new_password_hash: &str,
+    actor_id: UserId,
+) -> Result<String, AppError> {
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let target_username: Option<String> =
+        sqlx::query_scalar("SELECT username FROM users WHERE id = ?1;")
+            .bind(target_user_id.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(username) = target_username else {
+        return Err(AppError::NotFound("Akun staf tidak ditemukan.".to_string()));
+    };
+
+    sqlx::query("UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3;")
+        .bind(new_password_hash)
+        .bind(&now)
+        .bind(target_user_id.0)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?1;")
+        .bind(target_user_id.0)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'USER_PASSWORD_RESET', 'user', ?2, 'Kata sandi staf direset dan sesi aktif dicabut', ?3);",
+    )
+    .bind(actor_id.0)
+    .bind(target_user_id.0)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(username)
+}
+
 pub async fn create_session(
     pool: &SqlitePool,
     user_id: UserId,

@@ -103,3 +103,13 @@ Pengguna utama adalah staf klinik non-teknis (Admin, Resepsionis, Asisten, Dokte
 | Ukuran total JS (`htmx.min.js` + helper < 2 KB) | ≤ 20 KB |
 | Permintaan ke internet / CDN eksternal | **0 (wajib nol)** |
 | Waktu render di browser PC RAM 2 GB (LAN) | < 300 ms |
+
+
+## 9. Identitas Visual Terpasang (`v1.6`)
+
+Detail lengkap ada di [docs/brand/](brand/README.md); ringkasan implementasi:
+
+- **Font lokal variable `.woff2`** di `static/fonts/` (0 CDN, ~73 KB): `Wix Madefor Display` (judul, KPI, nama brand — `--fd`), `Radio Canada Big` (teks tubuh — `--ff`), `Spline Sans Mono` + `tabular-nums` (No. RM, antrean, vital, Rupiah, struk — `--fm`). Fallback `system-ui` / `ui-monospace`.
+- **Logo ikon saja (tanpa teks)** di `static/img/`, bersumber dari `docs/brand/assets/logo-icon-only.png`: `logo-adm-medic.png` (sidebar, topbar auth, setup; `32x32`), `favicon.png` (`64x64`, semua halaman termasuk error), `logo-paper-cop.png` (kop surat A4/A5 dan struk A4; `52x52`). Struk thermal 58/80mm tetap teks tanpa gambar.
+- **Cache-buster** CSS `?v=6` dan HTMX `?v=5` seragam di semua layout/halaman cetak; `Cache-Control: no-cache` untuk semua aset statis.
+- **Guard:** `tests/static_assets.rs` memverifikasi 9 aset embed (MIME + magic bytes `wOF2` / PNG). Budget CSS total <= 25 KB ditegakkan `scripts/check.ps1`.

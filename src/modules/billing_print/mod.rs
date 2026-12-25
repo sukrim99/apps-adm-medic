@@ -16,6 +16,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/billing/{visit_id}", get(handlers::billing_detail))
         .route("/billing/{visit_id}/pay", post(handlers::billing_pay))
+        .route("/billing/{visit_id}/void", post(handlers::billing_void))
         .route(
             "/billing/{visit_id}/receipt",
             get(handlers::billing_receipt),

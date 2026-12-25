@@ -44,7 +44,7 @@
   {% when None %}
   {% endmatch %}
   {% if !can_edit %}
-  <div class="alert alert-info mb-3">Mode baca saja. Hanya Admin, Resepsionis, atau Asisten yang dapat mengubah biodata pasien.</div>
+  <div class="alert alert-info mb-3" role="status">Mode baca saja. Hanya Admin, Resepsionis, atau Asisten yang dapat mengubah biodata pasien.</div>
   {% endif %}
   <form method="post" action="/patients/{{ patient_id }}/edit" class="form-stack">
     {% if can_edit %}
@@ -119,6 +119,7 @@
           <th scope="col">No. Antrean</th>
           <th scope="col">Keluhan Singkat</th>
           <th scope="col">Status</th>
+          <th scope="col">Dokumen</th>
         </tr>
       </thead>
       <tbody>
@@ -128,6 +129,19 @@
           <td><strong class="mono text-brand">{{ v.queue_number }}</strong></td>
           <td>{% if v.chief_complaint.is_empty() %}-{% else %}{{ v.chief_complaint }}{% endif %}</td>
           <td><span class="badge {{ v.badge_class }}">{{ v.status_label }}</span></td>
+          <td>
+            <div class="quick-actions">
+              {% if v.is_paid %}
+              <a class="btn btn-secondary btn-sm" href="/billing/{{ v.visit_id }}/receipt" aria-label="Cetak struk {{ v.queue_number }} {{ v.visit_date }}">Cetak Struk</a>
+              {% endif %}
+              {% match v.latest_letter_id %}
+              {% when Some with (lid) %}
+              <a class="btn btn-secondary btn-sm" href="/letters/{{ lid }}/print" aria-label="Cetak surat {{ v.queue_number }} {{ v.visit_date }}">Cetak Surat</a>
+              {% when None %}
+                {% if !v.is_paid %}<span class="text-muted" aria-hidden="true">-</span><span class="sr-only">Tidak ada dokumen</span>{% endif %}
+              {% endmatch %}
+            </div>
+          </td>
         </tr>
         {% endfor %}
       </tbody>

@@ -21,6 +21,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 rust_xlsxwriter = "0.84"
 csv = "1"
+local-ip-address = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.29"
+tao = "0.38"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

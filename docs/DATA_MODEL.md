@@ -273,3 +273,10 @@ CREATE INDEX idx_batches_fefo ON medicine_batches(medicine_id, expiry_date ASC) 
 CREATE INDEX idx_invoices_paid_at ON invoices(paid_at);
 CREATE INDEX idx_audit_created_at ON audit_logs(created_at DESC);
 ```
+
+
+## Catatan Perubahan `v1.6` (Tanpa Migrasi Skema Baru)
+
+- Skema tetap `migrations/0001_init.sql`. Status `invoices.status = 'VOID'` kini dipakai fitur **Void Pembayaran** (Admin/Dokter, alasan wajib); kunjungan dibuka kembali dan dapat dibayar ulang.
+- Aksi `audit_logs` baru: `INVOICE_VOID`, `USER_PASSWORD_RESET`, `LOGIN_RATE_LIMITED`, `DB_BACKUP`, serta aksi restore backup. Audit tidak memuat PHI.
+- Pembatasan login (`LoginRateLimiter`) bersifat in-memory (tidak disimpan di database) dan ter-reset saat server dimulai ulang.

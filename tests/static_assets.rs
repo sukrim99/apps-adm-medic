@@ -11,13 +11,43 @@ async fn embedded_static_assets_return_ok_and_proper_mime() {
     let pool = init_memory_pool().await.expect("init memory pool");
     let app = build_router(AppState::new(pool, AppConfig::default()));
 
-    let cases = [
-        ("/static/css/app.css", "text/css"),
-        ("/static/css/print.css", "text/css"),
-        ("/static/js/htmx.min.js", "application/javascript"),
+    let cases: [(&str, &str, Option<&[u8]>); 9] = [
+        ("/static/css/app.css", "text/css", None),
+        ("/static/css/print.css", "text/css", None),
+        ("/static/js/htmx.min.js", "application/javascript", None),
+        (
+            "/static/fonts/wix-madefor-display.woff2",
+            "font/woff2",
+            Some(b"wOF2"),
+        ),
+        (
+            "/static/fonts/radio-canada-big.woff2",
+            "font/woff2",
+            Some(b"wOF2"),
+        ),
+        (
+            "/static/fonts/spline-sans-mono.woff2",
+            "font/woff2",
+            Some(b"wOF2"),
+        ),
+        (
+            "/static/img/logo-adm-medic.png",
+            "image/png",
+            Some(b"\x89PNG\r\n\x1a\n"),
+        ),
+        (
+            "/static/img/favicon.png",
+            "image/png",
+            Some(b"\x89PNG\r\n\x1a\n"),
+        ),
+        (
+            "/static/img/logo-paper-cop.png",
+            "image/png",
+            Some(b"\x89PNG\r\n\x1a\n"),
+        ),
     ];
 
-    for (uri, expected_mime) in cases {
+    for (uri, expected_mime, expected_magic) in cases {
         let resp = app
             .clone()
             .oneshot(
@@ -45,6 +75,12 @@ async fn embedded_static_assets_return_ok_and_proper_mime() {
             .expect("collect body")
             .to_bytes();
         assert!(!bytes.is_empty(), "empty body for {uri}");
+        if let Some(magic) = expected_magic {
+            assert!(
+                bytes.starts_with(magic),
+                "unexpected file header magic for {uri}"
+            );
+        }
     }
 
     let missing = app

@@ -1,14 +1,1 @@
-/* Print: thermal 58/80mm & A4/A5 letters */
-@media print{
-.no-print,.sidebar,.topbar,.skip-link,.alert{display:none!important}
-body{background:#fff!important;color:#000!important}
-.app-shell,.shell-main,.main-content{display:block!important;margin:0!important;padding:0!important;max-width:none!important}
-.card{border:none!important;padding:0!important;margin:0!important}
-.print-thermal-58,.print-thermal-80{margin:0;font-family:ui-monospace,Consolas,"Courier New",monospace}
-.print-thermal-58{width:58mm;padding:2mm;font-size:11px;line-height:1.35}
-.print-thermal-80{width:80mm;padding:3mm;font-size:12px;line-height:1.4}
-.thermal-divider{border-top:1px dashed #000;margin:6px 0}
-.print-letter{width:100%;padding:10mm 12mm;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;font-size:13px;line-height:1.5}
-.letter-header{border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:16px;text-align:center}
-.letter-signature{margin-top:32px;text-align:right}
-}
+@media print{.no-print,.sidebar,.topbar,.skip-link,.alert{display:none!important}body{background:#fff!important;color:#000!important}.app-shell,.shell-main,.main-content{display:block!important;margin:0!important;padding:0!important;max-width:none!important}.card{border:none!important;padding:0!important;margin:0!important}.print-thermal-58,.print-thermal-80{margin:0;font-family:var(--fm)}.print-thermal-58{width:58mm;padding:2mm;font-size:11px;line-height:1.35}.print-thermal-80{width:80mm;padding:3mm;font-size:12px;line-height:1.4}.thermal-divider{border-top:1px dashed #000;margin:6px 0}.print-letter{width:100%;padding:10mm 12mm;font-family:var(--ff);font-size:13px;line-height:1.5}.letter-header{border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:16px;text-align:center}.letter-header-brand{display:flex;align-items:center;justify-content:center;gap:14px}.letter-header-text{text-align:left}.kop-logo{height:52px;width:auto;object-fit:contain;flex-shrink:0;display:block}.letter-signature{margin-top:32px;text-align:right}}

@@ -3,9 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apps_adm_medic::config::AppConfig;
-use apps_adm_medic::db::{init_memory_pool, init_pool};
+use apps_adm_medic::db::{apply_pending_restore, init_memory_pool, init_pool};
+use apps_adm_medic::domain::UserId;
 use apps_adm_medic::modules::reports_backup::backup::{
-    is_valid_backup_filename, prune_old_backups, run_backup_now,
+    cancel_pending_restore, is_valid_backup_filename, prune_old_backups, run_backup_now,
+    stage_backup_restore,
 };
 use apps_adm_medic::web::{build_router, AppState};
 use axum::body::Body;
@@ -343,4 +345,210 @@ async fn backup_routes_enforce_rbac_csrf_and_reject_path_traversal() {
 
     pool.close().await;
     let _ = std::fs::remove_dir_all(&backup_dir);
+}
+
+#[tokio::test]
+async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
+    let dir = make_temp_dir("restore-flow");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+Awal&doctor_name=dr.+Awal&doctor_sip=SIP-001&address=Jl.+Awal&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Utama&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin';")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Create Receptionist & Assistant to check RBAC
+    for (uname, role) in [("resep", "RECEPTIONIST"), ("asisten", "ASSISTANT")] {
+        let body = format!(
+            "_csrf={admin_csrf}&full_name={uname}&username={uname}&role={role}&password=Password123"
+        );
+        assert_eq!(
+            send_form(&app, "/admin/users", Some(&admin_cookie), &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let (resep_cookie, resep_csrf) = login_as(&app, "resep", "Password123").await;
+    let (asst_cookie, asst_csrf) = login_as(&app, "asisten", "Password123").await;
+
+    // 1. Corrupt / non-SQLite backup and incomplete schema backup are rejected
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    let corrupt_name = "clinic-20260101.db";
+    std::fs::write(backup_dir.join(corrupt_name), b"bukan file sqlite").unwrap();
+    let corrupt_err =
+        stage_backup_restore(&pool, &backup_dir, &db_path, corrupt_name, UserId(admin_id)).await;
+    assert!(corrupt_err.is_err());
+    std::fs::remove_file(backup_dir.join(corrupt_name)).unwrap();
+
+    // Missing one of the 18 required tables -> rejected
+    let incomplete_name = "clinic-20260102.db";
+    let incomplete_path = backup_dir.join(incomplete_name);
+    let incomplete_pool = init_pool(&incomplete_path).await.expect("init incomplete");
+    sqlx::query("DROP TABLE medical_letters;")
+        .execute(&incomplete_pool)
+        .await
+        .unwrap();
+    incomplete_pool.close().await;
+    let incomplete_err = stage_backup_restore(
+        &pool,
+        &backup_dir,
+        &db_path,
+        incomplete_name,
+        UserId(admin_id),
+    )
+    .await;
+    assert!(incomplete_err.is_err());
+    std::fs::remove_file(&incomplete_path).unwrap();
+
+    // 2. Create a valid backup while clinic_name = 'Klinik Awal'
+    let valid_backup_name = run_backup_now(&pool, &backup_dir, Some(UserId(admin_id)))
+        .await
+        .expect("create valid backup");
+
+    // Mutate live DB to 'Klinik Diubah'
+    sqlx::query("UPDATE clinic_settings SET clinic_name = 'Klinik Diubah' WHERE id = 1;")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 3. RBAC: Receptionist & Assistant get 403 on restore stage and cancel
+    for (cookie, csrf) in [(&resep_cookie, &resep_csrf), (&asst_cookie, &asst_csrf)] {
+        assert_eq!(
+            send_form(
+                &app,
+                &format!("/admin/backup/restore/{valid_backup_name}"),
+                Some(cookie),
+                &format!("_csrf={csrf}"),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_form(
+                &app,
+                "/admin/backup/restore/cancel",
+                Some(cookie),
+                &format!("_csrf={csrf}"),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // 4. Stage valid restore via HTTP -> redirects to restore_staged & creates pre-restore snapshot
+    let stage_resp = send_form(
+        &app,
+        &format!("/admin/backup/restore/{valid_backup_name}"),
+        Some(&admin_cookie),
+        &format!("_csrf={admin_csrf}"),
+    )
+    .await;
+    assert_eq!(stage_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        stage_resp.headers().get(LOCATION).unwrap(),
+        "/admin/backup?msg=restore_staged"
+    );
+
+    let pending_path = PathBuf::from(format!("{}.restore_pending", db_path.display()));
+    let meta_path = PathBuf::from(format!("{}.restore_pending.meta", db_path.display()));
+    assert!(pending_path.exists());
+    assert!(meta_path.exists());
+
+    let has_pre_restore = std::fs::read_dir(&backup_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .any(|n| n.starts_with("pre-restore-") && n.ends_with(".db"));
+    assert!(has_pre_restore, "expected pre-restore-*.db safety snapshot");
+
+    // 5. Cancel pending restore via helper removes files & logs audit
+    cancel_pending_restore(&pool, &db_path, UserId(admin_id))
+        .await
+        .expect("cancel pending restore");
+    assert!(!pending_path.exists());
+    assert!(!meta_path.exists());
+
+    // 6. Stage again, verify unique pre-restore snapshot, close pool, apply_pending_restore restores 'Klinik Awal'
+    stage_backup_restore(
+        &pool,
+        &backup_dir,
+        &db_path,
+        &valid_backup_name,
+        UserId(admin_id),
+    )
+    .await
+    .expect("re-stage valid restore");
+    assert!(pending_path.exists());
+
+    let pre_restore_count = std::fs::read_dir(&backup_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("pre-restore-") && n.ends_with(".db"))
+        .count();
+    assert!(
+        pre_restore_count >= 2,
+        "expected distinct pre-restore snapshots with nonce, got {pre_restore_count}"
+    );
+
+    drop(app);
+    pool.close().await;
+
+    // Seed synthetic WAL/SHM sidecars to verify pre-restore sidecar backup.
+    // On Windows, sqlx's SQLite worker thread may still be unmapping `-shm` briefly after close().
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    let shm_path = PathBuf::from(format!("{}-shm", db_path.display()));
+    let bak_wal_path = PathBuf::from(format!("{}.before_restore.bak-wal", db_path.display()));
+    let bak_shm_path = PathBuf::from(format!("{}.before_restore.bak-shm", db_path.display()));
+    for attempt in 0..20 {
+        match (
+            std::fs::write(&wal_path, b"wal-test"),
+            std::fs::write(&shm_path, b"shm-test"),
+        ) {
+            (Ok(()), Ok(())) => break,
+            (Err(_), _) | (_, Err(_)) if attempt < 19 => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            (Err(e), _) | (_, Err(e)) => panic!("gagal menulis sidecar WAL/SHM untuk test: {e}"),
+        }
+    }
+
+    let applied = apply_pending_restore(&db_path).expect("apply pending restore");
+    assert!(applied);
+    assert!(!pending_path.exists());
+    assert!(!meta_path.exists());
+    assert!(!wal_path.exists());
+    assert!(!shm_path.exists());
+    assert!(PathBuf::from(format!("{}.before_restore.bak", db_path.display())).exists());
+    assert!(bak_wal_path.exists());
+    assert!(bak_shm_path.exists());
+
+    let restored_pool = init_pool(&db_path).await.expect("reopen restored db");
+    let restored_name: String =
+        sqlx::query_scalar("SELECT clinic_name FROM clinic_settings WHERE id = 1;")
+            .fetch_one(&restored_pool)
+            .await
+            .unwrap();
+    assert_eq!(restored_name, "Klinik Awal");
+
+    restored_pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

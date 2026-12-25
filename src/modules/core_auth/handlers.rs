@@ -115,6 +115,13 @@ pub struct CreateUserForm {
 }
 
 #[derive(Deserialize)]
+pub struct ResetPasswordForm {
+    #[serde(rename = "_csrf")]
+    csrf: Option<String>,
+    new_password: String,
+}
+
+#[derive(Deserialize)]
 pub struct SettingsForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
@@ -314,8 +321,28 @@ pub async fn login_submit(
     let username = form.username.trim().to_ascii_lowercase();
     let plain_password = form.password;
 
+    if state.login_limiter.check_locked(&username) {
+        if state.login_limiter.should_log_locked(&username) {
+            tracing::warn!("percobaan masuk diblokir sementara oleh batas percobaan login");
+        }
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            HtmlTemplate(LoginTemplate {
+                clinic_name,
+                lan_address: crate::web::lan_address_display(),
+                error_message: Some(
+                    "Terlalu banyak percobaan masuk gagal. Tunggu 15 menit lalu coba lagi."
+                        .to_string(),
+                ),
+                username,
+            }),
+        )
+            .into_response());
+    }
+
     let maybe_user = repo::find_user_by_username(&state.pool, &username).await?;
     let Some(user_row) = maybe_user else {
+        state.login_limiter.record_failure(&username);
         audit::record_audit(
             &state.pool,
             None,
@@ -345,6 +372,7 @@ pub async fn login_submit(
     .map_err(|e| AppError::Internal(format!("Task verifikasi password gagal: {e}")))?;
 
     if !ok || user_row.is_active != 1 {
+        state.login_limiter.record_failure(&username);
         let reason = if user_row.is_active != 1 {
             "Percobaan masuk gagal: akun nonaktif"
         } else {
@@ -376,6 +404,7 @@ pub async fn login_submit(
             .into_response());
     }
 
+    state.login_limiter.clear(&username);
     let user_id = UserId(user_row.id);
     let remember_shift =
         !(form.remember_present.as_deref() == Some("1") && form.remember_shift.is_none());
@@ -652,6 +681,50 @@ pub async fn users_toggle(
     };
 
     render_users_page(&state, &user, UsersPageView::success(text)).await
+}
+
+pub async fn users_reset_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(target_id): Path<i64>,
+    Form(form): Form<ResetPasswordForm>,
+) -> Result<Response, AppError> {
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
+    verify_csrf(&user, &headers, form.csrf.as_deref())?;
+
+    if form.new_password.trim().chars().count() < 8 {
+        return render_users_page(
+            &state,
+            &user,
+            UsersPageView {
+                status: StatusCode::BAD_REQUEST,
+                flash_message: Some(FlashMessage {
+                    kind: "danger",
+                    text: "Kata sandi baru minimal 8 karakter.".to_string(),
+                }),
+                ..UsersPageView::ok()
+            },
+        )
+        .await;
+    }
+
+    let plain = form.new_password;
+    let password_hash = tokio::task::spawn_blocking(move || password::hash_password(&plain))
+        .await
+        .map_err(|e| AppError::Internal(format!("Task hash gagal: {e}")))??;
+
+    let target_username =
+        repo::reset_user_password(&state.pool, UserId(target_id), &password_hash, user.user_id)
+            .await?;
+    state.login_limiter.clear(&target_username);
+
+    render_users_page(
+        &state,
+        &user,
+        UsersPageView::success("Kata sandi staf berhasil direset dan sesi lama telah dicabut."),
+    )
+    .await
 }
 
 pub async fn settings_page(

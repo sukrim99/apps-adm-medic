@@ -368,3 +368,197 @@ async fn login_respects_remember_shift_cookie_behavior() {
         "remember_shift cookie must contain Max-Age: {shift_cookie}"
     );
 }
+
+#[tokio::test]
+async fn password_reset_revokes_sessions_and_enforces_rbac_and_length() {
+    let (app, pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Reset&doctor_name=dr.+Reset&doctor_sip=SIP-R1&address=Jl.+Reset&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Reset&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    let setup_resp = send_form(&app, "/setup", None, setup_body).await;
+    assert_eq!(setup_resp.status(), StatusCode::SEE_OTHER);
+
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    for (full_name, uname, role) in [
+        ("Siti Resepsionis", "resepsionis", "RECEPTIONIST"),
+        ("Ani Asisten", "asisten", "ASSISTANT"),
+        ("dr. Budi", "dokter", "DOCTOR"),
+    ] {
+        let body = format!(
+            "_csrf={admin_csrf}&full_name={}&username={uname}&role={role}&password=Password123",
+            full_name.replace(' ', "+")
+        );
+        assert_eq!(
+            send_form(&app, "/admin/users", Some(&admin_cookie), &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    let (resep_cookie, resep_csrf) = login_as(&app, "resepsionis", "Password123").await;
+    let (asst_cookie, asst_csrf) = login_as(&app, "asisten", "Password123").await;
+    let (doc_cookie, doc_csrf) = login_as(&app, "dokter", "Password123").await;
+
+    let resep_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'resepsionis';")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Receptionist and Assistant get 403
+    for (cookie, csrf) in [(&resep_cookie, &resep_csrf), (&asst_cookie, &asst_csrf)] {
+        assert_eq!(
+            send_form(
+                &app,
+                &format!("/admin/users/{resep_id}/reset-password"),
+                Some(cookie),
+                &format!("_csrf={csrf}&new_password=BaruPassword123"),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // Short password < 8 chars or whitespace-only -> 400
+    for bad_pw in ["pendek", "++++++++"] {
+        assert_eq!(
+            send_form(
+                &app,
+                &format!("/admin/users/{resep_id}/reset-password"),
+                Some(&admin_cookie),
+                &format!("_csrf={admin_csrf}&new_password={bad_pw}"),
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // Lock receptionist account via 5 failed login attempts, verify 6th is 429
+    for _ in 0..5 {
+        assert_eq!(
+            send_form(
+                &app,
+                "/login",
+                None,
+                "username=resepsionis&password=SalahPassword",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        send_form(
+            &app,
+            "/login",
+            None,
+            "username=resepsionis&password=Password123",
+        )
+        .await
+        .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Admin resets receptionist password -> 200, old session returns 401, and rate limit clears
+    let reset_ok = send_form(
+        &app,
+        &format!("/admin/users/{resep_id}/reset-password"),
+        Some(&admin_cookie),
+        &format!("_csrf={admin_csrf}&new_password=PasswordBaru99"),
+    )
+    .await;
+    assert_eq!(reset_ok.status(), StatusCode::OK);
+
+    assert_eq!(
+        send_get(&app, "/patients", Some(&resep_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Old password fails, new password succeeds
+    assert_eq!(
+        send_form(
+            &app,
+            "/login",
+            None,
+            "username=resepsionis&password=Password123",
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (_new_resep_cookie, _new_resep_csrf) =
+        login_as(&app, "resepsionis", "PasswordBaru99").await;
+
+    // Doctor can also reset password
+    let doc_reset = send_form(
+        &app,
+        &format!("/admin/users/{resep_id}/reset-password"),
+        Some(&doc_cookie),
+        &format!("_csrf={doc_csrf}&new_password=PasswordDokter99"),
+    )
+    .await;
+    assert_eq!(doc_reset.status(), StatusCode::OK);
+
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'USER_PASSWORD_RESET' AND entity_id = ?1;",
+    )
+    .bind(resep_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 2);
+}
+
+#[tokio::test]
+async fn login_rate_limit_blocks_sixth_attempt_without_affecting_other_users() {
+    let (app, pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Limit&doctor_name=dr.+Limit&doctor_sip=SIP-L1&address=Jl.+Limit&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Limit&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    let setup_resp = send_form(&app, "/setup", None, setup_body).await;
+    assert_eq!(setup_resp.status(), StatusCode::SEE_OTHER);
+
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    let create_doc = format!(
+        "_csrf={admin_csrf}&full_name=dr.+Lain&username=dokter&role=DOCTOR&password=Password123"
+    );
+    assert_eq!(
+        send_form(&app, "/admin/users", Some(&admin_cookie), &create_doc)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // 5 failed attempts return 401
+    for attempt in 1..=5 {
+        let resp = send_form(
+            &app,
+            "/login",
+            None,
+            "username=admin&password=SalahPassword",
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "attempt {attempt} should return 401"
+        );
+    }
+
+    // 6th attempt returns 429 even with correct password (without spamming audit_logs)
+    let blocked = send_form(&app, "/login", None, "username=admin&password=Rahasia123").await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let rate_limit_audit: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'LOGIN_RATE_LIMITED';")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rate_limit_audit, 0);
+
+    // Another username is NOT blocked
+    let other_ok = send_form(&app, "/login", None, "username=dokter&password=Password123").await;
+    assert_eq!(other_ok.status(), StatusCode::SEE_OTHER);
+}

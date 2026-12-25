@@ -217,8 +217,11 @@ Sebelum perubahan besar dieksekusi, hal-hal berikut perlu disetujui secara ekspl
 - [ ] Saat koneksi internet diputus, aplikasi menampilkan pesan ramah `"Koneksi internet terputus, periksa WiFi lalu coba lagi"` (bukan error teknis mentah).
 - [ ] Mode Lokal (SQLite) dapat diaktifkan dari halaman Pengaturan sebagai cadangan darurat.
 
-### Tahap 4 — Aplikasi Desktop Windows (`.exe`)
-- [ ] Klik dua kali file `.exe` rilis langsung membuka jendela aplikasi desktop tanpa memunculkan layar hitam terminal.
-- [ ] Menutup jendela aplikasi langsung mematikan seluruh proses `.exe` secara bersih (terverifikasi tidak ada proses menggantung di Task Manager).
-- [ ] Seluruh alur utama klinik serta pratinjau cetak struk thermal dan surat medis A4 berjalan baik dari dalam jendela aplikasi.
-- [ ] `powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Mode full` lulus tanpa error.
+### Tahap 4 — Aplikasi Desktop Windows (`.exe` — System Tray + Auto-Buka Browser)
+- [x] Mode rilis `.exe` memakai `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (tanpa layar hitam terminal) dan mencatat log diagnostik ke `logs/apps-adm-medic.log`.
+- [x] Ikon System Tray Windows (`tray-icon` + `tao`) dengan menu *Buka Aplikasi*, *Salin Alamat LAN*, dan *Tutup Server Klinik* (non-blocking via `EventLoopProxy`).
+- [x] Auto-buka browser lokal, *single-instance guard* (klik `.exe` dua kali membuka tab browser tanpa bentrok port), dan deteksi IPv4 LAN offline (`local-ip-address`).
+- [x] Shutdown bersih menunggu thread server & menutup pool SQLite WAL sebelum keluar.
+- [ ] Uji manual interaktif klik dua kali `.exe` rilis di desktop Windows & cetak struk thermal / surat A4 *(direkomendasikan setelah rilis)*.
+- [x] Peningkatan `v1.6` tambahan (di luar Tahap 3 Supabase): Rate Limit Login (`429`), Reset Kata Sandi Staf + cabut sesi, Void/Koreksi Pembayaran Kasir, Safe Backup Restore + snapshot pengaman, Pencarian Cepat Master Obat, Cetak Ulang Struk/Surat di Profil Pasien, serta pemadatan CSS (`23.09 KB`) & JS (`14.3 KB`).
+- [x] `powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Mode full` lulus tanpa error *(diverifikasi pada gate akhir)*.

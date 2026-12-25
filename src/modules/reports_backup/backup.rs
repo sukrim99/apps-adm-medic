@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 use crate::domain::{today_wib, Role, UserId};
@@ -44,6 +45,7 @@ struct BackupPageTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     backup_dir_display: String,
+    pending_restore_file: Option<String>,
     files: Vec<BackupFileItem>,
 }
 
@@ -51,7 +53,338 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/admin/backup", get(backup_page))
         .route("/admin/backup/now", post(backup_now_handler))
+        .route("/admin/backup/restore/cancel", post(restore_cancel_handler))
+        .route(
+            "/admin/backup/restore/{filename}",
+            post(restore_stage_handler),
+        )
         .route("/admin/backup/download/{filename}", get(download_backup))
+}
+
+fn pending_restore_paths(db_path: &Path) -> (PathBuf, PathBuf) {
+    let pending = PathBuf::from(format!("{}.restore_pending", db_path.display()));
+    let meta = PathBuf::from(format!("{}.restore_pending.meta", db_path.display()));
+    (pending, meta)
+}
+
+fn read_pending_restore_name(db_path: &Path) -> Option<String> {
+    let (pending, meta) = pending_restore_paths(db_path);
+    if !pending.exists() {
+        return None;
+    }
+    match std::fs::read_to_string(&meta) {
+        Ok(s) => {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() {
+                Some("file backup terpilih".to_string())
+            } else {
+                Some(trimmed)
+            }
+        }
+        Err(_) => Some("file backup terpilih".to_string()),
+    }
+}
+
+pub async fn validate_sqlite_backup(path: &Path) -> Result<(), AppError> {
+    let opts = SqliteConnectOptions::new().filename(path).read_only(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .map_err(|err| {
+            tracing::warn!(error_kind = ?err, "gagal membuka file backup sqlite untuk validasi");
+            AppError::Validation(
+                "File cadangan rusak atau bukan database SQLite yang valid.".to_string(),
+            )
+        })?;
+
+    let integrity_res: Result<String, sqlx::Error> = sqlx::query_scalar("PRAGMA integrity_check;")
+        .fetch_one(&pool)
+        .await;
+    let integrity = match integrity_res {
+        Ok(val) => val,
+        Err(err) => {
+            tracing::warn!(error_kind = ?err, "gagal menjalankan PRAGMA integrity_check pada backup");
+            pool.close().await;
+            return Err(AppError::Validation(
+                "Pemeriksaan integritas file cadangan gagal.".to_string(),
+            ));
+        }
+    };
+    if !integrity.eq_ignore_ascii_case("ok") {
+        tracing::warn!(integrity_result = %integrity, "file backup gagal PRAGMA integrity_check");
+        pool.close().await;
+        return Err(AppError::Validation(
+            "File cadangan gagal pemeriksaan integritas SQLite.".to_string(),
+        ));
+    }
+
+    const REQUIRED_TABLES: &[&str] = &[
+        "_sqlx_migrations",
+        "clinic_settings",
+        "users",
+        "sessions",
+        "audit_logs",
+        "patients",
+        "visits",
+        "vitals",
+        "medical_records",
+        "medicines",
+        "medicine_batches",
+        "prescriptions",
+        "prescription_items",
+        "stock_movements",
+        "service_tariffs",
+        "invoices",
+        "invoice_items",
+        "medical_letters",
+    ];
+    for table in REQUIRED_TABLES {
+        let exists_res: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1;",
+        )
+        .bind(*table)
+        .fetch_optional(&pool)
+        .await;
+        match exists_res {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                tracing::warn!(
+                    missing_table = *table,
+                    "tabel wajib tidak ditemukan di file backup"
+                );
+                pool.close().await;
+                return Err(AppError::Validation(format!(
+                    "Struktur database cadangan tidak lengkap (tabel {table} tidak ditemukan)."
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(error_kind = ?err, table = *table, "gagal memeriksa tabel sqlite_master pada backup");
+                pool.close().await;
+                return Err(AppError::Validation(
+                    "Gagal memverifikasi struktur tabel pada file cadangan.".to_string(),
+                ));
+            }
+        }
+    }
+
+    pool.close().await;
+    Ok(())
+}
+
+async fn sync_and_rename_file(src_tmp: &Path, dst: &Path) -> Result<(), AppError> {
+    let tmp_path = src_tmp.to_path_buf();
+    let dst_path = dst.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| {
+                AppError::Internal(format!(
+                    "Gagal membuka file sementara untuk sinkronisasi: {e}"
+                ))
+            })?;
+        file.sync_all().map_err(|e| {
+            AppError::Internal(format!("Gagal menyinkronkan file sementara ke disk: {e}"))
+        })?;
+        drop(file);
+        std::fs::rename(&tmp_path, &dst_path).map_err(|e| {
+            AppError::Internal(format!(
+                "Gagal memindahkan file sementara ke tujuan akhir: {e}"
+            ))
+        })?;
+        Ok::<(), AppError>(())
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Task sinkronisasi file gagal: {e}")))??;
+    Ok(())
+}
+
+async fn remove_file_warn(path: &Path, context: &str) {
+    if let Err(rm_err) = tokio::fs::remove_file(path).await {
+        if rm_err.kind() != ErrorKind::NotFound {
+            tracing::warn!(error = %rm_err, "{context}");
+        }
+    }
+}
+
+pub async fn stage_backup_restore(
+    pool: &SqlitePool,
+    backup_dir: &Path,
+    db_path: &Path,
+    filename: &str,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    if !is_valid_backup_filename(filename) {
+        return Err(AppError::Validation(
+            "Nama file backup tidak valid.".to_string(),
+        ));
+    }
+
+    let full_path = backup_dir.join(filename);
+    let meta = tokio::fs::symlink_metadata(&full_path)
+        .await
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => AppError::NotFound("File backup tidak ditemukan.".to_string()),
+            _ => AppError::Internal(format!("Gagal memeriksa file backup: {e}")),
+        })?;
+    if !meta.file_type().is_file() {
+        return Err(AppError::NotFound(
+            "File backup tidak ditemukan.".to_string(),
+        ));
+    }
+
+    validate_sqlite_backup(&full_path).await?;
+
+    tokio::fs::create_dir_all(backup_dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membuat folder backup: {e}")))?;
+
+    let ts = (Utc::now() + ChronoDuration::hours(7)).format("%Y%m%d-%H%M%S");
+    let unique_nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pre_restore_tmp = backup_dir.join(format!("pre-restore-{ts}-{unique_nonce}.tmp.db"));
+    let pre_restore_final = backup_dir.join(format!("pre-restore-{ts}-{unique_nonce}.db"));
+
+    let tmp_str = pre_restore_tmp
+        .to_str()
+        .ok_or_else(|| AppError::Internal("Lokasi folder backup tidak valid.".to_string()))?;
+
+    if let Err(err) = sqlx::query("VACUUM INTO ?1;")
+        .bind(tmp_str)
+        .execute(pool)
+        .await
+    {
+        remove_file_warn(&pre_restore_tmp, "gagal membersihkan snapshot sementara").await;
+        return Err(AppError::Database(err));
+    }
+
+    if let Err(sync_err) = sync_and_rename_file(&pre_restore_tmp, &pre_restore_final).await {
+        remove_file_warn(
+            &pre_restore_tmp,
+            "gagal membersihkan snapshot sementara setelah rename gagal",
+        )
+        .await;
+        return Err(sync_err);
+    }
+
+    if let Some(parent) = db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AppError::Internal(format!("Gagal menyiapkan folder database: {e}"))
+            })?;
+        }
+    }
+
+    let (pending_path, meta_path) = pending_restore_paths(db_path);
+    let pending_tmp = PathBuf::from(format!(
+        "{}.restore_pending.tmp.{unique_nonce}",
+        db_path.display()
+    ));
+    let meta_tmp = PathBuf::from(format!(
+        "{}.restore_pending.meta.tmp.{unique_nonce}",
+        db_path.display()
+    ));
+
+    if let Err(err) = tokio::fs::copy(&full_path, &pending_tmp).await {
+        remove_file_warn(&pending_tmp, "gagal membersihkan file pending sementara").await;
+        return Err(AppError::Internal(format!(
+            "Gagal menyiapkan file pemulihan database: {err}"
+        )));
+    }
+    if let Err(err) = sync_and_rename_file(&pending_tmp, &pending_path).await {
+        remove_file_warn(
+            &pending_tmp,
+            "gagal membersihkan file pending sementara setelah gagal rename",
+        )
+        .await;
+        return Err(err);
+    }
+
+    if let Err(err) = tokio::fs::write(&meta_tmp, filename.as_bytes()).await {
+        remove_file_warn(&meta_tmp, "gagal membersihkan file meta sementara").await;
+        remove_file_warn(
+            &pending_path,
+            "gagal membersihkan file pending setelah gagal menulis meta",
+        )
+        .await;
+        return Err(AppError::Internal(format!(
+            "Gagal menyimpan informasi pemulihan database: {err}"
+        )));
+    }
+    if let Err(err) = sync_and_rename_file(&meta_tmp, &meta_path).await {
+        remove_file_warn(
+            &meta_tmp,
+            "gagal membersihkan file meta sementara setelah gagal rename",
+        )
+        .await;
+        remove_file_warn(
+            &pending_path,
+            "gagal membersihkan file pending setelah gagal rename meta",
+        )
+        .await;
+        return Err(err);
+    }
+
+    if let Err(audit_err) = record_audit(
+        pool,
+        Some(actor_id),
+        "DB_RESTORE_STAGE",
+        "backup",
+        None,
+        &format!("Pemulihan database dari {filename} dijadwalkan"),
+    )
+    .await
+    {
+        remove_file_warn(
+            &pending_path,
+            "gagal rollback file pending setelah audit gagal",
+        )
+        .await;
+        remove_file_warn(&meta_path, "gagal rollback file meta setelah audit gagal").await;
+        return Err(audit_err);
+    }
+
+    Ok(())
+}
+
+pub async fn cancel_pending_restore(
+    pool: &SqlitePool,
+    db_path: &Path,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    let (pending_path, meta_path) = pending_restore_paths(db_path);
+    match tokio::fs::remove_file(&pending_path).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(AppError::Internal(format!(
+                "Gagal menghapus file jadwal pemulihan database: {e}"
+            )));
+        }
+    }
+    if let Err(e) = tokio::fs::remove_file(&meta_path).await {
+        if e.kind() != ErrorKind::NotFound {
+            tracing::warn!(
+                error = %e,
+                "gagal menghapus metadata pemulihan setelah file pending terhapus"
+            );
+        }
+    }
+
+    record_audit(
+        pool,
+        Some(actor_id),
+        "DB_RESTORE_CANCEL",
+        "backup",
+        None,
+        "Jadwal pemulihan database dibatalkan",
+    )
+    .await?;
+
+    Ok(())
 }
 
 /// Strictly validates backup filenames matching exact `clinic-YYYYMMDD.db`.
@@ -264,14 +597,27 @@ async fn backup_page(
     let backup_dir_display = state.config.backup_dir.display().to_string();
 
     let dir_for_list = state.config.backup_dir.clone();
-    let files = tokio::task::spawn_blocking(move || list_backup_files(&dir_for_list))
-        .await
-        .map_err(|e| AppError::Internal(format!("Gagal memuat daftar file backup: {e}")))??;
+    let db_path_for_pending = state.config.database_path.clone();
+    let (files, pending_restore_file) = tokio::task::spawn_blocking(move || {
+        let files = list_backup_files(&dir_for_list)?;
+        let pending = read_pending_restore_name(&db_path_for_pending);
+        Ok::<_, AppError>((files, pending))
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Gagal memuat daftar file backup: {e}")))??;
 
     let flash_message = match query.msg.as_deref() {
         Some("created") => Some(FlashMessage {
             kind: "success",
             text: "Cadangan data berhasil dibuat dan disimpan.".to_string(),
+        }),
+        Some("restore_staged") => Some(FlashMessage {
+            kind: "success",
+            text: "File cadangan lolos pemeriksaan dan siap dipulihkan. Tutup lalu buka kembali aplikasi untuk menerapkan.".to_string(),
+        }),
+        Some("restore_cancelled") => Some(FlashMessage {
+            kind: "success",
+            text: "Jadwal pemulihan database berhasil dibatalkan.".to_string(),
         }),
         _ => None,
     };
@@ -280,6 +626,7 @@ async fn backup_page(
         shell,
         flash_message,
         backup_dir_display,
+        pending_restore_file,
         files,
     })
     .into_response())
@@ -302,6 +649,52 @@ async fn backup_now_handler(
     let _filename =
         run_backup_now(&state.pool, &state.config.backup_dir, Some(auth.user_id)).await?;
     Ok(Redirect::to("/admin/backup?msg=created").into_response())
+}
+
+async fn restore_stage_handler(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(filename): AxumPath<String>,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
+
+    let form_csrf = parse_form_pairs(&body)
+        .into_iter()
+        .find(|(k, _)| k == "_csrf")
+        .map(|(_, v)| v);
+    verify_csrf(&auth, &headers, form_csrf.as_deref())?;
+
+    stage_backup_restore(
+        &state.pool,
+        &state.config.backup_dir,
+        &state.config.database_path,
+        &filename,
+        auth.user_id,
+    )
+    .await?;
+
+    Ok(Redirect::to("/admin/backup?msg=restore_staged").into_response())
+}
+
+async fn restore_cancel_handler(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    require_role(&auth, &[Role::Admin, Role::Doctor])?;
+
+    let form_csrf = parse_form_pairs(&body)
+        .into_iter()
+        .find(|(k, _)| k == "_csrf")
+        .map(|(_, v)| v);
+    verify_csrf(&auth, &headers, form_csrf.as_deref())?;
+
+    cancel_pending_restore(&state.pool, &state.config.database_path, auth.user_id).await?;
+
+    Ok(Redirect::to("/admin/backup?msg=restore_cancelled").into_response())
 }
 
 async fn download_backup(

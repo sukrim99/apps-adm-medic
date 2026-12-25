@@ -63,6 +63,7 @@ pub struct PatientVisitHistoryRow {
     pub queue_number: String,
     pub status: String,
     pub chief_complaint: String,
+    pub latest_letter_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -617,7 +618,12 @@ pub async fn list_patient_visits(
     patient_id: PatientId,
 ) -> Result<Vec<PatientVisitHistoryRow>, AppError> {
     let rows = sqlx::query_as::<_, PatientVisitHistoryRow>(
-        "SELECT id AS visit_id, visit_date, queue_number, status, chief_complaint
+        "SELECT id AS visit_id,
+                visit_date,
+                queue_number,
+                status,
+                chief_complaint,
+                (SELECT ml.id FROM medical_letters ml WHERE ml.visit_id = visits.id ORDER BY ml.id DESC LIMIT 1) AS latest_letter_id
          FROM visits
          WHERE patient_id = ?1
          ORDER BY visit_date DESC, id DESC

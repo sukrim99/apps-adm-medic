@@ -31,7 +31,7 @@
   <div class="card-head">
     <h2 class="card-title">Tambah Stok Masuk (Batch Baru)</h2>
     <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#quick-stock-in-panel" aria-label="Tutup form stok masuk">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
   <form method="post" action="/pharmacy/stock-in" class="form-stack">
@@ -73,7 +73,7 @@
   <div class="card-head">
     <h2 class="card-title">Ubah Data Master Obat</h2>
     <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#edit-medicine-panel" aria-label="Tutup form ubah obat">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
   <form id="edit-medicine-form" method="post" action="/pharmacy/medicines/0/edit" class="form-stack">
@@ -111,7 +111,7 @@
   <div class="card-head">
     <h2 class="card-title">Tambah Master Obat Baru</h2>
     <button type="button" class="btn btn-secondary btn-icon" data-close-panel="#new-medicine-panel" aria-label="Tutup form obat">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
   <form method="post" action="/pharmacy/medicines" class="form-stack">
@@ -341,8 +341,12 @@
 
   <section class="table-card">
     <div class="table-card-head">
-      <h2 class="card-title-sm">Daftar Master Obat &amp; Peringatan Stok</h2>
-      <span class="label-sm">Urutan Batch: FEFO (Kedaluwarsa Terdekat)</span>
+      <div>
+        <h2 class="card-title-sm">Daftar Master Obat &amp; Peringatan Stok</h2>
+        <span class="label-sm">Urutan Batch: FEFO (Kedaluwarsa Terdekat)</span>
+      </div>
+      <label for="med_search" class="sr-only">Cari master obat</label>
+      <input id="med_search" type="search" class="search-sm" data-med-search data-search-focus placeholder="Cari nama, kode, atau kategori...">
     </div>
     {% if medicines.is_empty() %}
     <div class="empty-state">
@@ -364,7 +368,7 @@
         </thead>
         <tbody>
           {% for m in medicines %}
-          <tr>
+          <tr data-med-row data-med-text="{{ m.name }} {{ m.code }} {{ m.category }}">
             <td>
               <span class="cell-title">{{ m.name }}</span>
               <span class="mono text-muted" style="margin-left:6px;font-size:.75rem;">{{ m.code }}</span>
@@ -398,6 +402,7 @@
             </td>
           </tr>
           {% endfor %}
+          <tr data-med-empty hidden><td colspan="6" class="text-center text-muted" aria-live="polite">Tidak ada obat yang cocok dengan pencarian.</td></tr>
         </tbody>
       </table>
     </div>
@@ -430,7 +435,7 @@
             <td class="text-right">
               <form method="post" action="/pharmacy/medicines/{{ im.id }}/activate" class="inline-form">
                 <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-                <button type="submit" class="btn btn-primary btn-sm">Aktifkan Kembali</button>
+                <button type="submit" class="btn btn-primary btn-sm" aria-label="Aktifkan kembali {{ im.name }}">Aktifkan Kembali</button>
               </form>
             </td>
           </tr>

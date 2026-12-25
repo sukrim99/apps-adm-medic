@@ -26,26 +26,26 @@ Modul disusun berurutan sesuai arah dependensi (tanpa siklus):
 
 **Urutan bangun:** `core-auth` → `patients-queue` & `pharmacy-stock` → `vitals-triage` → `emr-rx` → `billing-print` → `reports-backup`.
 
-## 3. Pengguna & Matriks Hak Akses (RBAC)
+## 3. Pengguna & Matriks Hak Akses (RBAC — Selaras `v1.6`)
 
-Sistem mendukung **4 role** (1 user bisa memiliki 1 role utama; Admin mengelola akun):
+Sistem menyimpan **4 role** di database (`ADMIN`, `RECEPTIONIST`, `ASSISTANT`, `DOCTOR`), diverifikasi ketat di sisi server pada setiap route handler:
 
-| Fitur / Aksi | Admin | Resepsionis | Asisten | Dokter |
+| Fitur / Aksi | Admin | Dokter | Asisten | Resepsionis |
 |---|:---:|:---:|:---:|:---:|
-| Kelola akun user, tarif tindakan, profil klinik, backup | Ya | Tidak | Tidak | Lihat |
-| Pendaftaran pasien baru & edit biodata pasien | Ya | Ya | Ya | Lihat |
-| Buat kunjungan & kelola antrean harian | Ya | Ya | Ya | Lihat |
-| Input tanda vital & skrining awal (`vitals`) | Ya | Tidak | Ya | Ya |
-| Baca riwayat rekam medis lengkap pasien | Lihat | Tidak | Terbatas* | Ya |
-| Input/revisi Rekam Medis (SOAP), diagnosa & resep | Tidak** | Tidak | Tidak | Ya |
-| Kelola master obat & tambah stok masuk (batch/expired) | Ya | Tidak | Ya | Lihat |
-| Serahkan obat resep (kurangi stok FEFO) | Ya | Tidak | Ya | Ya |
-| Kasir, terima pembayaran & cetak struk | Ya | Ya | Ya | Lihat |
-| Buat & cetak surat (sakit, sehat, rujukan) | Lihat | Cetak | Cetak | Buat & Cetak |
-| Lihat laporan & ekspor Excel/CSV | Ya | Harian | Stok | Ya |
+| Kelola akun user, reset sandi, tarif tindakan, profil klinik, backup/pulihkan | **Ya** | **Ya** | Tidak | Tidak |
+| Pendaftaran pasien baru & edit biodata pasien | Ya | Ya | Ya | Ya |
+| Buat kunjungan & kelola antrean harian | Ya | Ya | Ya | Ya |
+| Input tanda vital & skrining awal (`vitals`) | Ya | Ya | Ya | Tidak |
+| Input/revisi Rekam Medis (SOAP), diagnosa & resep | **Ya** | **Ya** | Tidak | Tidak |
+| Kelola master obat (tambah/ubah/nonaktifkan) & stok masuk/opname | **Ya** | **Ya** | **Ya** | Tidak |
+| Serahkan obat resep (kurangi stok FEFO) | Ya | Ya | Ya | Tidak |
+| Kasir, terima pembayaran & cetak struk | Ya | Ya | Ya | Ya |
+| Koreksi / batalkan (`VOID`) pembayaran lunas | **Ya** | **Ya** | Tidak | Tidak |
+| Buat surat (sakit, sehat, rujukan) | **Ya** | **Ya** | Tidak | Tidak |
+| Cetak ulang surat medis & struk (termasuk dari profil pasien) | Ya | Ya | Ya | Ya |
+| Lihat laporan & ekspor Excel/CSV | Ya | Ya | Stok | Kunjungan & Pendapatan |
 
-\* *Asisten melihat alergi, tanda vital, dan riwayat singkat kunjungan tanpa mengubah catatan SOAP dokter.*
-\** *Admin tidak mengubah isi klinis SOAP demi integritas rekam medis (audit trail).*
+*Catatan keamanan tambahan `v1.6`:* `POST /login` dilindungi pembatasan percobaan gagal (maks. 5 kali per 15 menit per username -> HTTP `429`), reset kata sandi otomatis mencabut seluruh sesi lama staf, void pembayaran kasir tercatat di `audit_logs`, dan pemulihan backup `.db` melakukan uji integritas SQLite + cadangan pengaman `pre-restore-*.db` sebelum diterapkan saat restart.
 
 ## 4. Alur Operasional End-to-End (V1)
 
@@ -94,7 +94,7 @@ Setiap kunjungan pasien mengikuti siklus status yang jelas:
 
 - **Performa Perangkat Jadul:** Waktu muat halaman di LAN < 300 ms; ukuran HTML < 50 KB, CSS < 25 KB, JS total < 20 KB; berjalan lancar di PC RAM 2 GB dengan browser Chrome/Edge/Firefox versi standar.
 - **Offline-First LAN:** Nol permintaan ke internet/CDN eksternal; berjalan penuh hanya lewat WiFi/LAN lokal.
-- **Kemudahan Instalasi & Maintenance:** Distribusi berupa 1 file `.exe` Windows + database SQLite otomatis terbuat saat pertama kali dijalankan; backup otomatis harian file SQLite ke folder `backups/`.
+- **Kemudahan Instalasi & Maintenance:** Distribusi berupa 1 file `.exe` Windows (mode rilis tanpa jendela terminal hitam, ikon System Tray dengan menu *Buka Aplikasi*, *Salin Alamat LAN*, *Tutup Server Klinik*, auto-buka browser, *single-instance guard*, deteksi IPv4 LAN offline) + database SQLite otomatis terbuat saat pertama kali dijalankan; backup otomatis harian & alur pulihkan terpandu ke folder `backups/`.
 - **Keamanan & Privasi Data Medis:** Password di-hash dengan Argon2id; cookie sesi `HttpOnly` + `SameSite=Lax`; proteksi CSRF; tidak ada hard-delete pada rekam medis; audit log untuk aksi sensitif.
 
 ## 7. Kriteria Keberhasilan V1 (Acceptance Criteria)

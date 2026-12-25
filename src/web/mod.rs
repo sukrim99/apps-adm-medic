@@ -22,11 +22,16 @@ pub mod template;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: AppConfig,
+    pub login_limiter: core_auth::rate_limit::LoginRateLimiter,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, config: AppConfig) -> Self {
-        Self { pool, config }
+        Self {
+            pool,
+            config,
+            login_limiter: core_auth::rate_limit::LoginRateLimiter::default(),
+        }
     }
 }
 
