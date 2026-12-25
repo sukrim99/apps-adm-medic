@@ -136,4 +136,5 @@
 - [x] **Pemadatan Aset:** Total CSS `23.09 KB / 25 KB`, Total JS `14.30 KB / 20 KB` (`CONSTRAINTS.md` tidak dilonggarkan).
 - [x] **Identitas Visual Brand:** 3 font lokal variable `.woff2`, logo ikon saja (`logo-adm-medic.png`, `favicon.png`, `logo-paper-cop.png`), MIME `font/woff2`, cache-buster seragam, dan test aset embed (`tests/static_assets.rs`).
 - [x] **Dokumentasi & Peta Kode:** seluruh `docs/` dan `README.md` diselaraskan ke `v1.6`; knowledge graph Graphify dibangun di `graphify-out/` (lokal, tidak di-commit).
+- [x] **Static CRT Standalone Build:** `.cargo/config.toml` mengaktifkan `+crt-static` (`x86_64-pc-windows-msvc`) sehingga `target\release\apps-adm-medic.exe` bebas dependensi `VCRUNTIME140.dll`.
 - [ ] **Berikutnya (opsional):** ikon System Tray / file `.exe` memakai logo brand (butuh `.ico` + `build.rs`), halaman 404 rute tak dikenal memakai `error.html`, eksekusi `docs/PLAN_UX_AUDIT_V1_7.md`.

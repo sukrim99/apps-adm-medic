@@ -38,7 +38,7 @@ Saat pertama kali dijalankan dengan database kosong, buka alamat LAN yang ditamp
 ```powershell
 cargo build --release
 ```
-Hasil kompilasi tersedia di `target\release\apps-adm-medic.exe` dan dapat langsung dijalankan di komputer server klinik pada jaringan LAN lokal.
+Hasil kompilasi tersedia di `target\release\apps-adm-medic.exe` dan dapat langsung dijalankan di komputer server klinik pada jaringan LAN lokal. Berkat `.cargo/config.toml` yang mengaktifkan *static CRT* (`+crt-static`), file `.exe` ini berjalan mandiri di Windows 10/11 64-bit tanpa perlu menginstal Visual C++ Redistributable (`VCRUNTIME140.dll`).
 
 ### Pengujian & Quality Gate
 ```powershell

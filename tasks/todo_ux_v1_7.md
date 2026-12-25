@@ -37,6 +37,13 @@
   - Toggle seksi surat sesuai dropdown `Jenis Surat` di `templates/letters/form.html` & `static/js/htmx.min.js`.
   - Tambah baris header label (`Obat`, `Qty`, `Aturan Pakai`) di atas `#rx-rows` (`templates/emr/detail.html`).
   - Lengkapi format `BB / TB` di `src/modules/emr_rx/handlers.rs` (`{w:.1} kg / - cm`).
+- [ ] **B6. Riwayat Rekam Medis Lengkap Mode Baca (Dokter & Asisten)** — *Owner: `rust-backend` + `clinical-ui`*
+  - Tambah `can_view_emr_history()` di `src/domain.rs` (`Admin`/`Doctor`/`Assistant` = `true`; `Receptionist` = `false`).
+  - Tambah route read-only `GET /emr/history/{visit_id}` + template `templates/emr/history_detail.html` (header kunjungan & dokter, tanda vital, SOAP lengkap, tindakan, resep obat, tautan cetak surat/struk, aman untuk data parsial, `0 B` CSS baru).
+  - Di `templates/patients/detail.html`: tambah tombol **`Lihat RM`** pada tabel *Riwayat Kunjungan* (khusus `can_view_emr_history()` dan kunjungan yang sudah punya data vital/EMR).
+  - Di `templates/emr/detail.html`: muat detail 5 kunjungan terakhir langsung ke dalam lipatan `<details>` di panel kanan (tanpa `hx-trigger="toggle once"`) + link *Buka Layar Penuh* (`target="_blank"`).
+  - Di `templates/vitals/form.html`: tambah tombol ringkas **`Riwayat RM`** di banner identitas pasien (tanpa mendorong form ke bawah pada `1366x768`) + tombol *Kembali* sesuai asal halaman.
+  - Verify: tambah integration test RBAC (`Admin`/`Doctor`/`Assistant` `200 OK`, `Receptionist` `403 Forbidden`), data lengkap & parsial, serta mode read-only.
 
 ## Fase C — Prioritas P2 (Login Sederhana, Unggah `.db`, LAN, Tanggal, & Tablet)
 
@@ -59,6 +66,6 @@
 
 ## Fase D — Audit, Uji Browser Ulang, & Gate Penuh
 
-- [ ] **D1.** Audit paralel *read-only*: `qa-auditor`, `silent-failure-hunter`, dan `a11y-architect` -> perbaiki seluruh temuan `CRITICAL`/`HIGH`.
-- [ ] **D2.** Uji `browser` nyata di Desktop (`1366x768`) & Tablet (`768x1024`) untuk seluruh skenario A1–C5 (0 console error, 0 request CDN).
+- [ ] **D1.** Audit paralel *read-only*: `qa-auditor`, `silent-failure-hunter`, dan `a11y-architect` -> perbaiki seluruh temuan `CRITICAL`/`HIGH` (termasuk RBAC `403` Resepsionis di `/emr/history/{visit_id}`).
+- [ ] **D2.** Uji `browser` nyata di Desktop (`1366x768`) & Tablet (`768x1024`) untuk seluruh skenario A1–C5 termasuk B6 Riwayat RM (0 console error, 0 request CDN).
 - [ ] **D3.** Jalankan `.\scripts\check.ps1 -Mode full`, pastikan `PASS`, CSS `<= 25 KB`, JS `<= 20 KB`, dan verifikasi timestamp terbaru `target\release\apps-adm-medic.exe`.

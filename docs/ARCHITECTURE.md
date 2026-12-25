@@ -120,6 +120,7 @@ Setiap koneksi SQLite wajib mengaktifkan pragma berikut saat inisialisasi pool:
    - Jika belum ada user di database, menampilkan halaman **Setup Awal** di browser untuk membuat akun Admin pertama & profil klinik (nama klinik, alamat, SIP dokter).
    - Menampilkan ikon System Tray (menu: Buka Aplikasi, Salin Alamat LAN, Tutup Server Klinik) dan membuka browser otomatis; alamat IPv4 LAN terdeteksi offline agar perangkat lain di WiFi yang sama tinggal membuka alamat tersebut. Log ditulis ke `logs/apps-adm-medic.log`. Instance kedua hanya membuka browser ke server yang sudah berjalan.
    - Variabel env: `APP_PORT`, `APP_HOST`, `APP_DB_PATH`, `APP_BACKUP_DIR`, `APP_SESSION_TTL_HOURS`, `APP_NO_TRAY`, `APP_NO_BROWSER`.
+   - Build rilis `x86_64-pc-windows-msvc` memakai `.cargo/config.toml` (`+crt-static`) agar `.exe` tertaut statis tanpa ketergantungan `VCRUNTIME140.dll` di Windows 10/11 64-bit bersih.
 3. Di Windows Firewall, cukup izinkan port `8080` untuk jaringan **Private (LAN)**.
 
 ## 6. Keamanan & Kontrol Akses

@@ -14,7 +14,8 @@
 | 1 | Diagnosa dokter (`mr.assessment`) di layar Farmasi untuk Asisten | **Tetap ditampilkan** (membantu konseling penyerahan obat; dicatat resmi di `docs/PRD.md`). |
 | 2 | Pulihkan backup dari flashdisk (`/admin/backup`) | **Tambah fitur unggah file `.db` lewat browser** (validasi ketat integritas SQLite + 18 tabel wajib + snapshot pengaman). |
 | 3 | 2 kartu peran di `/login` | **Sederhanakan jadi 1 form login standar** (hapus kartu peran kosmetik & teks statis `"Shift Hari Ini"`). |
-| 4 | Ruang lingkup eksekusi | **Seluruh temuan (P0 + P1 + P2)**. |
+| 4 | Riwayat rekam medis kunjungan sebelumnya | **Mode baca saja (*read-only*) untuk Dokter, Admin, & Asisten** (Resepsionis diblokir `403`); tanpa migrasi DB baru dan `0 B` CSS tambahan. |
+| 5 | Ruang lingkup eksekusi | **Seluruh temuan (P0 + P1 + P2) + Riwayat RM Mode Baca (P1.6)**. |
 
 *(Tahap 3 Supabase tetap di luar ruang lingkup rencana ini.)*
 
@@ -23,7 +24,7 @@
 ## 2. Target & Batasan Kualitas
 
 - **Nol regresi kontrak:** Tetap patuh [CONSTRAINTS.md](file:///D:/CODE-REPO/apps-adm-medic/CONSTRAINTS.md):
-  - Total CSS `<= 25,600 B` *(saat ini `24,014 B`, estimasi akhir `~24,300 B` — aman).*
+  - Total CSS `<= 25,600 B` *(saat ini `25,185 B` / `24,59 KB` pasca-font & logo lokal; P1.6 memakai `0 B` CSS baru, dan penghapusan `.role-grid`/`.role-card` di P2.1 membebaskan ruang untuk `.print-a5` & tablet — aman).*
   - Total JS `<= 20,480 B` *(saat ini `14,780 B`, estimasi akhir `~15,600 B` — aman).*
   - `0` URL eksternal / CDN, `0` `#[allow]`, `0` `todo!()`, `0` `#[ignore]`, `0` `std::thread::sleep`.
 - **Nol migrasi SQLite baru:** Seluruh perbaikan memakai skema `0001_init.sql` yang sudah berjalan.
@@ -65,6 +66,14 @@
   - Di `templates/letters/form.html` + `static/js/htmx.min.js`: tampilkan hanya seksi surat sesuai pilihan dropdown `Jenis Surat` (`data-letter-section`).
   - Di `templates/emr/detail.html`: tambah 1 baris header label mini (`Obat`, `Qty`, `Aturan Pakai`) di atas `#rx-rows` (disembunyikan di `<=960px`).
   - Di `src/modules/emr_rx/handlers.rs`: tampilkan `"{w:.1} kg / - cm"` atau `"- kg / {h:.0} cm"` secara konsisten saat salah satu kosong.
+- **P1.6 — Riwayat Rekam Medis Lengkap Mode Baca untuk Dokter & Asisten (Hasil Uji Alur / Dry-Run):**
+  - **RBAC (`src/domain.rs`):** Tambah `can_view_emr_history()` (`Admin`, `Doctor`, `Assistant` = `true`; `Receptionist` = `false`). `can_write_emr()` tetap khusus `Admin` & `Doctor`.
+  - **Route Read-Only Terpusat:** Tambah `GET /emr/history/{visit_id}` (dilindungi `can_view_emr_history()`) yang memuat 1 paket lengkap kunjungan lampau: header kunjungan & dokter pemeriksa, tanda vital, SOAP lengkap (S/O/A/P), daftar tindakan, resep obat beserta aturan pakai & status serah, serta tautan cetak surat/struk bila ada. Tangani kondisi data parsial secara rapi (mis. vital ada tetapi SOAP belum diisi).
+  - **3 Titik Masuk Tanpa Bentrok Alur:**
+    1. **Profil Pasien (`/patients/:id`):** Tambah tombol **`Lihat RM`** pada tabel *Riwayat Kunjungan* (sinergis dengan P1.1 yang menaikkan tabel ke atas) — hanya tampil untuk role `can_view_emr_history()` dan hanya pada kunjungan yang sudah punya data vital atau catatan dokter.
+    2. **Ruang Dokter (`/emr/:id`):** Muat detail **5 kunjungan terakhir langsung dari server** ke dalam lipatan `<details>` pada panel kanan (bukan `hx-trigger="toggle once"` yang tidak didukung mini-HTMX) sehingga dokter bisa membaca S/O/A/P, vital, dan resep lama di tempat tanpa kehilangan ketikan SOAP aktif; sediakan tautan *Buka Layar Penuh* (`target="_blank"`) ke `/emr/history/{visit_id}`.
+    3. **Pemeriksaan Awal (`/vitals/:id`):** Tambah tombol ringkas **`Riwayat RM`** di banner identitas pasien (atau `<details>` terlipat di bawah form) agar **tidak mendorong form ke bawah** dan tetap memenuhi target P1.3 di layar `1366x768`.
+  - **Navigasi Kembali & Budget CSS:** Arahkan tombol *Kembali* sesuai asal halaman (`?from=vitals` / default `/patients/{id}`), dan pakai ulang 100% class `app.css` yang ada (`.card`, `.vitals-grid-2`, `.vital-tile`, `.details-summary`, `.data-table`, `.badge`) — **`0 B` CSS baru**.
 
 ### Fase C — Penyederhanaan Login, Unggah Backup `.db`, LAN Onboarding, Tanggal ID, & Tablet `768px` (P2)
 - **P2.1 — Sederhanakan `/login`:**
@@ -96,8 +105,8 @@
 
 ### Fase D — Audit, Uji Browser Ulang, & Gate Penuh
 1. Jalankan `cargo test` + `scripts/check.ps1 -Mode task`.
-2. Audit paralel read-only: **`qa-auditor`** (keamanan upload `.db` / path traversal / multipart limit / alergi), **`silent-failure-hunter`** (error tertelan pada upload/cleanup/alergi/diskon), dan **`a11y-architect`** (login sederhana, form vital padat, tab & tablet `768px`).
-3. Uji **`browser`** nyata pada `1366x768` & `768x1024` untuk seluruh 13 skenario perubahan (termasuk unggah file `.db` valid & file korup yang ditolak, peringatan alergi `Amoxicillin`, A5 terpusat, `/patients` tanpa overflow tablet, dan diskon laporan).
+2. Audit paralel read-only: **`qa-auditor`** (keamanan upload `.db` / path traversal / multipart limit / alergi / RBAC `403` Resepsionis di `/emr/history/{visit_id}`), **`silent-failure-hunter`** (error tertelan pada upload/cleanup/alergi/diskon/riwayat parsial), dan **`a11y-architect`** (login sederhana, form vital padat, lipatan `<details>` riwayat RM, tab & tablet `768px`).
+3. Uji **`browser`** nyata pada `1366x768` & `768x1024` untuk seluruh 14 skenario perubahan (termasuk Riwayat RM mode baca untuk Dokter & Asisten serta blokir Resepsionis, unggah file `.db` valid & file korup yang ditolak, peringatan alergi `Amoxicillin`, A5 terpusat, `/patients` tanpa overflow tablet, dan diskon laporan).
 4. Jalankan **`scripts/check.ps1 -Mode full`** dan verifikasi timestamp binary rilis terbaru `target\release\apps-adm-medic.exe`.
 
 ---
@@ -106,7 +115,8 @@
 - [ ] Memilih obat yang cocok dengan alergi pasien di `/emr/:id` langsung menampilkan peringatan merah inline (non-blocking).
 - [ ] Diskon tampil di ringkasan omzet `/reports`, hitungan batal sinkron antara `/` dan `/reports`, dan tombol ekspor jelas.
 - [ ] Tombol `Nonaktifkan` staf meminta konfirmasi sebelum memutus akses.
-- [ ] Pasien `PAID` hari ini bisa didaftarkan kunjungan ulang dari `/patients`, dan tombol `Cetak Struk`/`Cetak Surat` terlihat di atas lipatan `/patients/:id`.
+- [ ] Pasien `PAID` hari ini bisa didaftarkan kunjungan ulang dari `/patients`, dan tombol `Cetak Struk`/`Cetak Surat`/`Lihat RM` terlihat di atas lipatan `/patients/:id`.
+- [ ] Dokter & Asisten bisa membaca riwayat RM lengkap (vital, SOAP, tindakan, resep) secara *read-only* dari Profil Pasien, Ruang Dokter (lipatan langsung tanpa pindah halaman), dan Pemeriksaan Awal tanpa merusak layout `1366x768`; Resepsionis mendapat `403 Forbidden`.
 - [ ] Login bersih 1 form standar tanpa kartu peran kosmetik.
 - [ ] Unggah file `.db` valid dari browser berhasil diverifikasi & dijadwalkan untuk dipulihkan; file korup/bukan SQLite/kebesaran ditolak aman.
 - [ ] Pratinjau cetak A5 terpusat rapi; form surat hanya menampilkan seksi jenis surat aktif; seluruh tanggal memakai format Indonesia.
