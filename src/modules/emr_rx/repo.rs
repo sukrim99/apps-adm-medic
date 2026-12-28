@@ -5,6 +5,7 @@ use crate::domain::{
     VisitStatus,
 };
 use crate::error::AppError;
+use crate::modules::vitals_triage::repo::{validate_vitals_input, VitalsInput};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct EmrQueueRow {
@@ -637,9 +638,9 @@ async fn upsert_unpaid_invoice(
                 .ok_or_else(|| AppError::Internal("Status tagihan tidak dikenali.".to_string()))?;
             match status {
                 InvoiceStatus::Unpaid => Ok((invoice_id, discount_amount)),
-                InvoiceStatus::Paid | InvoiceStatus::Void => Err(AppError::Conflict(
-                    "Tagihan kunjungan ini sudah lunas atau dibatalkan sehingga tidak dapat diubah."
-                        .to_string(),
+                InvoiceStatus::Void => Ok((invoice_id, 0)),
+                InvoiceStatus::Paid => Err(AppError::Conflict(
+                    "Tagihan kunjungan ini sudah lunas sehingga tidak dapat diubah.".to_string(),
                 )),
             }
         }
@@ -897,7 +898,9 @@ pub async fn save_emr_and_rx(
     let effective_discount = discount_amount.min(subtotal);
     let total_amount = subtotal - effective_discount;
     sqlx::query(
-        "UPDATE invoices SET subtotal = ?1, discount_amount = ?2, total_amount = ?3 WHERE id = ?4;",
+        "UPDATE invoices
+         SET status = 'UNPAID', subtotal = ?1, discount_amount = ?2, total_amount = ?3
+         WHERE id = ?4;",
     )
     .bind(subtotal)
     .bind(effective_discount)
@@ -932,6 +935,118 @@ pub async fn save_emr_and_rx(
 
     tx.commit().await?;
     Ok(next_rev)
+}
+
+pub async fn upsert_vitals_from_emr(
+    pool: &SqlitePool,
+    visit_id: VisitId,
+    input: &VitalsInput,
+    actor_id: UserId,
+) -> Result<(), AppError> {
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let visit_row: Option<(String,)> = sqlx::query_as("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let Some((status_raw,)) = visit_row else {
+        return Err(AppError::NotFound(
+            "Data kunjungan tidak ditemukan.".to_string(),
+        ));
+    };
+
+    let current = VisitStatus::parse(&status_raw)
+        .ok_or_else(|| AppError::Internal("Status kunjungan tidak dikenali.".to_string()))?;
+
+    match current {
+        VisitStatus::Registered | VisitStatus::VitalsDone | VisitStatus::Examined => {}
+        VisitStatus::Dispensed | VisitStatus::Paid | VisitStatus::Cancelled => {
+            return Err(AppError::Conflict(
+                "Tanda vital hanya dapat diperbarui sebelum obat diserahkan atau pembayaran selesai."
+                    .to_string(),
+            ));
+        }
+    }
+
+    let has_emr_vital_metric = input.systolic_mmhg.is_some()
+        || input.diastolic_mmhg.is_some()
+        || input.heart_rate_bpm.is_some()
+        || input.temperature_c.is_some()
+        || input.respiratory_rate.is_some()
+        || input.weight_kg.is_some()
+        || input.height_cm.is_some()
+        || input.spo2_pct.is_some()
+        || !input.notes.trim().is_empty();
+    if !has_emr_vital_metric {
+        return Err(AppError::Validation(
+            "Isi minimal satu angka tanda vital atau catatan pemeriksaan vital.".to_string(),
+        ));
+    }
+    validate_vitals_input(input)?;
+
+    sqlx::query(
+        "INSERT INTO vitals (
+            visit_id, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, temperature_c,
+            respiratory_rate, weight_kg, height_cm, spo2_pct, notes, recorded_by, recorded_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(visit_id) DO UPDATE SET
+            systolic_mmhg = excluded.systolic_mmhg,
+            diastolic_mmhg = excluded.diastolic_mmhg,
+            heart_rate_bpm = excluded.heart_rate_bpm,
+            temperature_c = excluded.temperature_c,
+            respiratory_rate = excluded.respiratory_rate,
+            weight_kg = excluded.weight_kg,
+            height_cm = excluded.height_cm,
+            spo2_pct = excluded.spo2_pct,
+            notes = excluded.notes,
+            recorded_by = excluded.recorded_by,
+            recorded_at = excluded.recorded_at;",
+    )
+    .bind(visit_id.0)
+    .bind(input.systolic_mmhg)
+    .bind(input.diastolic_mmhg)
+    .bind(input.heart_rate_bpm)
+    .bind(input.temperature_c)
+    .bind(input.respiratory_rate)
+    .bind(input.weight_kg)
+    .bind(input.height_cm)
+    .bind(input.spo2_pct)
+    .bind(input.notes.trim())
+    .bind(actor_id.0)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    if current == VisitStatus::Registered && current.can_transition_to(VisitStatus::VitalsDone) {
+        let upd = sqlx::query(
+            "UPDATE visits SET status = 'VITALS_DONE', updated_at = ?1 WHERE id = ?2 AND status = 'REGISTERED';",
+        )
+        .bind(&now)
+        .bind(visit_id.0)
+        .execute(&mut *tx)
+        .await?;
+        if upd.rows_affected() != 1 {
+            return Err(AppError::Conflict(
+                "Status kunjungan berubah saat menyimpan tanda vital. Silakan muat ulang halaman."
+                    .to_string(),
+            ));
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'VITALS_RECORD', 'visit', ?2, 'Tanda vital dicatat/diperbarui dari ruang dokter', ?3);",
+    )
+    .bind(actor_id.0)
+    .bind(visit_id.0)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

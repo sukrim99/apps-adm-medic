@@ -8,6 +8,7 @@
     <p class="page-subtitle">Tagihan otomatis Jasa Dokter + Obat untuk kunjungan <span class="mono text-brand">{{ invoice_number }}</span>.</p>
   </div>
   <div class="quick-actions">
+    <button type="button" class="btn btn-secondary tablet-only" data-open-dialog="#tx-history-modal">Riwayat ({{ paid_today.len() }})</button>
     {% if is_paid %}
     <a class="btn btn-secondary" href="/billing/{{ visit_id }}/receipt?mode=thermal80">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
@@ -28,6 +29,32 @@
     <a class="btn btn-secondary" href="/billing">Kembali ke Kasir</a>
   </div>
 </div>
+
+{% if !pending_queue.is_empty() %}
+<section class="queue-strip" aria-label="Antrean Menunggu Bayar">
+  <div class="flex-wrap-gap" style="align-items:center;">
+    <svg class="ico-sm ico-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+    <span class="form-label">Menunggu Bayar ({{ pending_queue.len() }})</span>
+  </div>
+  <div id="pending-queue-list" class="queue-chips">
+    {% for q in pending_queue %}
+    <a href="/billing/{{ q.visit_id }}" class="queue-chip{% if q.visit_id == visit_id %} is-active{% endif %}"{% if q.visit_id == visit_id %} aria-current="page"{% endif %}>
+      <span>{{ q.queue_number }} &middot; {{ q.patient_name }}</span>
+      <span class="mono">{{ q.total_label }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% match last_paid_visit_id %}
+{% when Some with (prev_vid) %}
+<div class="alert alert-success" role="status">
+  <span>Pembayaran pasien sebelumnya lunas.</span>
+  <a class="btn btn-secondary btn-sm" href="/billing/{{ prev_vid }}/receipt?mode=thermal80">Cetak Struk Pasien Sebelumnya</a>
+</div>
+{% when None %}
+{% endmatch %}
 
 {% match form_error %}
 {% when Some with (msg) %}
@@ -89,7 +116,7 @@
       <h2 class="card-title">Status Pembayaran</h2>
     </div>
     <div class="alert alert-success" role="status">
-      Pembayaran telah selesai dan lunas (No. Struk: <strong>{{ invoice_number }}</strong>).
+      <span>Pembayaran telah selesai dan lunas (No. Struk: <strong>{{ invoice_number }}</strong>).</span>
     </div>
     <div class="form-stack">
       <a class="btn btn-primary btn-block" href="/billing/{{ visit_id }}/receipt?mode=thermal80">Cetak Struk Thermal 80mm</a>
@@ -101,6 +128,13 @@
       <summary class="details-summary">Batalkan / Koreksi Pembayaran</summary>
       <form method="post" action="/billing/{{ visit_id }}/void" class="form-stack mt-2" data-confirm="Batalkan pembayaran lunas ini untuk dikoreksi ulang?">
         <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+        {% if has_dispensed_rx %}
+        <div class="alert alert-warning" role="alert">Kunjungan ini memiliki obat resep yang sudah diserahkan (stok sudah terpotong). Centang opsi di bawah hanya jika obat benar-benar dikembalikan ke apotek klinik.</div>
+        <label class="check-plain" for="return_stock">
+          <input id="return_stock" name="return_stock" type="checkbox" value="1">
+          <span>Kembalikan stok obat ke batch asal (Retur Obat) &amp; kembalikan ke antrean Farmasi</span>
+        </label>
+        {% endif %}
         <div class="form-group">
           <label for="void_reason">Alasan Pembatalan *</label>
           <input id="void_reason" name="reason" type="text" required aria-describedby="void_reason_hint" placeholder="Mis. Salah pilih metode bayar atau diskon">
@@ -123,7 +157,7 @@
 
       <div class="form-group">
         <label for="discount_amount">Diskon Nominal (Rp)</label>
-        <input id="discount_amount" name="discount_amount" type="number" min="0" step="1000" class="mono" value="{{ discount_amount }}">
+        <input id="discount_amount" name="discount_amount" type="text" inputmode="numeric" autocomplete="off" data-rupiah-input class="mono" value="{{ discount_amount }}">
       </div>
 
       <div class="total-due-box" aria-live="polite">
@@ -142,7 +176,8 @@
 
       <div class="form-group">
         <label for="paid_amount">Uang Diterima (Rp)</label>
-        <input id="paid_amount" name="paid_amount" type="number" min="0" step="1000" class="mono" value="{{ paid_amount }}" required>
+        <input id="paid_amount" name="paid_amount" type="text" inputmode="numeric" autocomplete="off" data-rupiah-input class="mono" value="{{ paid_amount }}" required>
+        <p id="cash-error-msg" class="field-error-box" role="alert" hidden></p>
       </div>
 
       <div class="change-box" aria-live="polite">
@@ -158,10 +193,147 @@
   </section>
   {% else %}
   <section class="card">
+    {% if can_user_pay %}
+    <div class="alert alert-warning" role="status">
+      Tagihan belum dapat dibayar karena status kunjungan saat ini adalah {{ visit_status }}. Selesaikan penyerahan obat di Farmasi terlebih dahulu.
+    </div>
+    {% else %}
     <div class="alert alert-info" role="status">
       Tagihan ini belum dibayar. Hanya kasir atau admin yang dapat memproses pembayaran.
     </div>
+    {% endif %}
   </section>
   {% endif %}
 </div>
+
+<section class="table-card tablet-hide">
+  <div class="table-card-head">
+    <div>
+      <h2 class="card-title-sm">Riwayat Transaksi Selesai</h2>
+      <p class="cell-sub m-0">{{ paid_today.len() }} transaksi lunas hari ini</p>
+    </div>
+    <label for="tx-search" class="sr-only">Cari riwayat transaksi</label>
+    <input id="tx-search" type="search" class="search-sm" data-tx-search="#pay-history-body" placeholder="Cari invoice atau pasien...">
+  </div>
+  {% if paid_today.is_empty() %}
+  <div class="empty-state">
+    <p class="empty-state-title">Belum ada pembayaran lunas hari ini</p>
+    <p class="page-subtitle">Riwayat transaksi yang sudah dibayar akan tampil di sini.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">No. Struk</th>
+          <th scope="col">Pasien</th>
+          <th scope="col">Metode</th>
+          <th scope="col">Waktu Bayar</th>
+          <th scope="col" class="text-right">Total</th>
+          <th scope="col" class="text-right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody id="pay-history-body">
+        {% for p in paid_today %}
+        <tr data-tx-row data-search="{{ p.invoice_number }} {{ p.patient_name }} {{ p.rm_number }} {{ p.method_label }}">
+          <td><span class="batch-pill">{{ p.invoice_number }}</span></td>
+          <td>
+            <div class="cell-title">{{ p.patient_name }}</div>
+            <div class="cell-sub mono">{{ p.rm_number }}</div>
+          </td>
+          <td><span class="badge badge-success">{{ p.method_label }}</span></td>
+          <td class="mono text-muted">{{ p.paid_at }}</td>
+          <td class="text-right mono"><strong>{{ p.total_label }}</strong></td>
+          <td class="text-right">
+            <div class="quick-actions" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-secondary btn-sm" hx-get="/billing/invoices/{{ p.invoice_id }}/detail" hx-target="#tx-detail-content" data-open-dialog="#tx-detail-modal" aria-label="Detail transaksi {{ p.invoice_number }} {{ p.patient_name }}">Detail</button>
+              <a class="btn btn-secondary btn-sm" href="/billing/{{ p.visit_id }}/receipt?mode=thermal80" aria-label="Cetak struk {{ p.invoice_number }} {{ p.patient_name }}">Cetak Struk</a>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr data-tx-empty hidden><td colspan="6" class="text-center text-muted" aria-live="polite">Tidak ada transaksi yang cocok dengan pencarian.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+<dialog id="tx-history-modal" class="modal modal-lg" aria-labelledby="tx-history-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <h2 id="tx-history-title" class="card-title">Riwayat Transaksi Selesai</h2>
+        <p class="cell-sub m-0">{{ paid_today.len() }} transaksi lunas hari ini</p>
+      </div>
+      <button type="button" class="btn btn-secondary btn-icon" data-close-dialog aria-label="Tutup riwayat transaksi">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body form-stack">
+      <div>
+        <label for="tx-search-modal" class="sr-only">Cari riwayat transaksi</label>
+        <input id="tx-search-modal" type="search" class="search-sm" data-tx-search="#modal-history-body" placeholder="Cari invoice atau pasien...">
+      </div>
+      {% if paid_today.is_empty() %}
+      <div class="empty-state" style="padding:16px;">
+        <p class="empty-state-title m-0">Belum ada pembayaran lunas hari ini</p>
+      </div>
+      {% else %}
+      <div class="table-card">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">No. Struk</th>
+                <th scope="col">Pasien</th>
+                <th scope="col">Waktu &amp; Metode</th>
+                <th scope="col" class="text-right">Total</th>
+                <th scope="col" class="text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="modal-history-body">
+              {% for p in paid_today %}
+              <tr data-tx-row data-search="{{ p.invoice_number }} {{ p.patient_name }} {{ p.rm_number }} {{ p.method_label }}">
+                <td><span class="batch-pill">{{ p.invoice_number }}</span></td>
+                <td>
+                  <div class="cell-title">{{ p.patient_name }}</div>
+                  <div class="cell-sub mono">{{ p.rm_number }}</div>
+                </td>
+                <td>
+                  <div class="mono text-muted">{{ p.paid_at }}</div>
+                  <span class="badge badge-success">{{ p.method_label }}</span>
+                </td>
+                <td class="text-right mono"><strong>{{ p.total_label }}</strong></td>
+                <td class="text-right">
+                  <div class="quick-actions" style="justify-content:flex-end;">
+                    <button type="button" class="btn btn-secondary btn-sm" hx-get="/billing/invoices/{{ p.invoice_id }}/detail" hx-target="#tx-detail-content" data-open-dialog="#tx-detail-modal" aria-label="Detail transaksi {{ p.invoice_number }} {{ p.patient_name }}">Detail</button>
+                    <a class="btn btn-secondary btn-sm" href="/billing/{{ p.visit_id }}/receipt?mode=thermal80" aria-label="Cetak struk {{ p.invoice_number }} {{ p.patient_name }}">Cetak Struk</a>
+                  </div>
+                </td>
+              </tr>
+              {% endfor %}
+              <tr data-tx-empty hidden><td colspan="5" class="text-center text-muted" aria-live="polite">Tidak ada transaksi yang cocok dengan pencarian.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</dialog>
+
+<dialog id="tx-detail-modal" class="modal" aria-labelledby="tx-modal-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="tx-modal-title" class="card-title">Detail Transaksi</h2>
+      <button type="button" class="btn btn-secondary btn-icon" data-close-dialog aria-label="Tutup detail transaksi">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="tx-detail-content" class="modal-body" aria-live="polite">
+      <p class="text-muted m-0">Memuat rincian transaksi...</p>
+    </div>
+  </div>
+</dialog>
 {% endblock %}

@@ -350,6 +350,64 @@ pub async fn reset_user_password(
     Ok(username)
 }
 
+pub async fn reset_admin_password_cli(
+    pool: &SqlitePool,
+    username: Option<&str>,
+    new_password_hash: &str,
+) -> Result<String, AppError> {
+    let now = now_wib();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    let row: Option<(i64, String)> = match username {
+        Some(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            sqlx::query_as("SELECT id, username FROM users WHERE username = ?1 AND role = 'ADMIN';")
+                .bind(&normalized)
+                .fetch_optional(&mut *tx)
+                .await?
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT id, username FROM users WHERE role = 'ADMIN' ORDER BY id ASC LIMIT 1;",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+    };
+    let Some((admin_id, admin_username)) = row else {
+        return Err(AppError::NotFound(
+            "Akun Admin tidak ditemukan.".to_string(),
+        ));
+    };
+
+    sqlx::query(
+        "UPDATE users SET password_hash = ?1, is_active = 1, updated_at = ?2 WHERE id = ?3;",
+    )
+    .bind(new_password_hash)
+    .bind(&now)
+    .bind(admin_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?1;")
+        .bind(admin_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?1, 'ADMIN_PASSWORD_RESET_CLI', 'user', ?2, 'Reset kata sandi akun Admin melalui CLI lokal PC server', ?3);",
+    )
+    .bind(admin_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(admin_username)
+}
+
 pub async fn create_session(
     pool: &SqlitePool,
     user_id: UserId,
@@ -396,4 +454,17 @@ pub async fn delete_session_by_hash(pool: &SqlitePool, token_hash: &str) -> Resu
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn delete_expired_sessions(pool: &SqlitePool) -> Result<u64, AppError> {
+    let now = now_wib();
+    let res = sqlx::query("DELETE FROM sessions WHERE expires_at < ?1;")
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    let deleted_count = res.rows_affected();
+    if deleted_count > 0 {
+        tracing::info!(deleted_count, "sesi kedaluwarsa dibersihkan");
+    }
+    Ok(deleted_count)
 }

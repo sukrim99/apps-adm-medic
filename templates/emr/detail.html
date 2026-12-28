@@ -6,10 +6,16 @@
     <h1 class="page-title">Ruang Dokter &mdash; Rekam Medis (SOAP) &amp; Resep</h1>
     <p class="page-subtitle">Antrean <span class="mono text-brand">{{ queue_number }}</span> &middot; {{ vitals_meta_label }}</p>
   </div>
-  <a class="btn btn-secondary" href="/letters/visit/{{ visit_id }}">
-    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-    <span>Buat Surat (Sakit / Sehat / Rujukan)</span>
-  </a>
+  <div class="quick-actions">
+    <a href="#riwayat-kunjungan" class="btn btn-brand-soft tablet-only">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+      <span>Riwayat ({{ history.len() }})</span>
+    </a>
+    <a class="btn btn-secondary" href="/letters/visit/{{ visit_id }}">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span>Buat Surat (Sakit / Sehat / Rujukan)</span>
+    </a>
+  </div>
 </div>
 
 <div class="split-8-4">
@@ -187,58 +193,17 @@
     </section>
     {% endif %}
 
-    <section class="card card-compact">
-      <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
-        <div>
-          <h2 class="card-title-sm">{{ patient_name }} {{ gender_age }}</h2>
-          <p class="cell-sub mono m-0">{{ rm_number }} &middot; Gol. Darah: {{ blood_type_label }}</p>
-        </div>
-      </div>
+    {% include "partials/emr_vitals_card.html" %}
 
-      {% match vitals_summary %}
-      {% when Some with (v) %}
-      <div class="vitals-grid-2">
-        <div class="vital-tile">
-          <p class="vital-tile-label">Tekanan Darah</p>
-          <p class="vital-tile-val">{{ v.bp }}</p>
-        </div>
-        <div class="vital-tile">
-          <p class="vital-tile-label">Suhu Tubuh</p>
-          <p class="vital-tile-val{% if v.temp_is_fever %} is-fever{% endif %}">{{ v.temperature }}{% if v.temp_is_fever %} <span class="badge badge-danger" style="margin-left:4px;">Demam</span>{% endif %}</p>
-        </div>
-        <div class="vital-tile">
-          <p class="vital-tile-label">Nadi / Napas</p>
-          <p class="vital-tile-val">{{ v.hr_rr }}</p>
-        </div>
-        <div class="vital-tile">
-          <p class="vital-tile-label">BB / TB</p>
-          <p class="vital-tile-val">{{ v.weight_height }}</p>
-        </div>
-      </div>
-      {% if v.spo2 != "-" %}
-      <p class="cell-sub mono m-0 mt-2"><strong>SpO2:</strong> {{ v.spo2 }}</p>
-      {% endif %}
-      {% if !chief_complaint.is_empty() %}
-      <p class="cell-sub m-0 mt-3"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
-      {% endif %}
-      {% if !v.notes.is_empty() %}
-      <p class="cell-sub m-0 mt-2"><strong>Catatan asisten:</strong> {{ v.notes }}</p>
-      {% endif %}
-      {% when None %}
-      <p class="text-muted m-0">Belum ada data tanda vital yang dicatat pada kunjungan ini.</p>
-      {% if !chief_complaint.is_empty() %}
-      <p class="cell-sub m-0 mt-2"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
-      {% endif %}
-      {% endmatch %}
-    </section>
-
-    <section class="card card-compact">
+    <section id="riwayat-kunjungan" tabindex="-1" class="card card-compact">
       <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
         <h2 class="card-title-sm">Riwayat Kunjungan Sebelumnya</h2>
+        <span class="cell-sub">{{ history.len() }} kunjungan</span>
       </div>
       {% if history.is_empty() %}
       <p class="text-muted m-0">Belum ada riwayat pemeriksaan sebelumnya.</p>
       {% else %}
+      <div class="history-grid">
       {% for h in history %}
       <details class="history-item">
         <summary class="details-summary" style="padding:4px 6px;border:0;background:transparent;">
@@ -278,6 +243,7 @@
         </div>
       </details>
       {% endfor %}
+      </div>
       {% endif %}
     </section>
   </aside>

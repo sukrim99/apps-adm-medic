@@ -87,17 +87,19 @@
     <div class="card-head" style="margin-bottom:8px;padding-bottom:10px;">
       <h2 class="card-title-sm">Pemasukan per Metode Bayar</h2>
     </div>
-    <div class="method-row">
-      <span>Tunai (Cash)</span>
-      <strong class="mono">{{ revenue_cash_label }}</strong>
-    </div>
-    <div class="method-row">
-      <span>QRIS</span>
-      <strong class="mono">{{ revenue_qris_label }}</strong>
-    </div>
-    <div class="method-row">
-      <span>Transfer Bank</span>
-      <strong class="mono">{{ revenue_transfer_label }}</strong>
+    <div class="method-grid">
+      <div class="method-row">
+        <span>Tunai (Cash)</span>
+        <strong class="mono">{{ revenue_cash_label }}</strong>
+      </div>
+      <div class="method-row">
+        <span>QRIS</span>
+        <strong class="mono">{{ revenue_qris_label }}</strong>
+      </div>
+      <div class="method-row">
+        <span>Transfer Bank</span>
+        <strong class="mono">{{ revenue_transfer_label }}</strong>
+      </div>
     </div>
     <div class="card-section" style="margin-top:8px;padding-top:10px;">
       <div class="method-row" style="padding:6px 0;border:0;">
@@ -206,12 +208,14 @@
 <section class="table-card">
   <div class="table-card-head">
     <div>
-      <h2 class="card-title-sm">Laporan Pendapatan Kasir</h2>
+      <h2 class="card-title-sm">Detail Transaksi</h2>
       <p class="cell-sub m-0">Periode {{ start_date_display }} s.d. {{ end_date_display }}</p>
     </div>
     <div class="quick-actions">
-      <a class="btn btn-primary btn-sm" href="/reports/export?report_type=revenue&amp;format=xlsx&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh Excel (.xlsx)</a>
-      <a class="btn btn-secondary btn-sm" href="/reports/export?report_type=revenue&amp;format=csv&amp;start={{ start_date }}&amp;end={{ end_date }}">Unduh CSV</a>
+      <label for="tx-search" class="sr-only">Cari detail transaksi</label>
+      <input id="tx-search" type="search" class="search-sm" data-tx-search="#report-tx-body" placeholder="Cari invoice atau pasien...">
+      <a id="export-tx-excel-btn" class="btn btn-primary btn-sm" href="/reports/export?report_type=revenue&amp;format=xlsx&amp;start={{ start_date }}&amp;end={{ end_date }}">Ekspor Excel</a>
+      <a class="btn btn-secondary btn-sm" href="/reports/export?report_type=revenue&amp;format=csv&amp;start={{ start_date }}&amp;end={{ end_date }}">CSV</a>
     </div>
   </div>
   {% if revenue_rows.is_empty() %}
@@ -223,30 +227,51 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th scope="col">Tanggal Bayar</th>
-          <th scope="col">No. Struk</th>
-          <th scope="col">Metode</th>
-          <th scope="col" class="text-right">Subtotal</th>
-          <th scope="col" class="text-right">Diskon</th>
+          <th scope="col">No. Invoice</th>
+          <th scope="col">Pasien</th>
+          <th scope="col">Waktu &amp; Metode</th>
           <th scope="col" class="text-right">Total</th>
+          <th scope="col" class="text-right">Aksi</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody id="report-tx-body">
         {% for row in revenue_rows %}
-        <tr>
-          <td class="mono">{{ row.paid_date }}</td>
+        <tr data-tx-row data-search="{{ row.invoice_number }} {{ row.patient_name }} {{ row.rm_number }} {{ row.method_label }}">
           <td><span class="batch-pill">{{ row.invoice_number }}</span></td>
-          <td><span class="badge badge-info">{{ row.method_label }}</span></td>
-          <td class="text-right mono">{{ row.subtotal_label }}</td>
-          <td class="text-right mono">{{ row.discount_label }}</td>
+          <td>
+            <div class="cell-title">{{ row.patient_name }}</div>
+            <div class="cell-sub mono">{{ row.rm_number }}</div>
+          </td>
+          <td>
+            <div class="mono text-muted">{{ row.paid_date }} &middot; {{ row.paid_time }}</div>
+            <span class="badge badge-info">{{ row.method_label }}</span>
+          </td>
           <td class="text-right mono"><strong>{{ row.total_label }}</strong></td>
+          <td class="text-right">
+            <button type="button" class="btn btn-secondary btn-sm" hx-get="/reports/transactions/{{ row.invoice_id }}" hx-target="#tx-detail-content" data-open-dialog="#tx-detail-modal" aria-label="Detail transaksi {{ row.invoice_number }} {{ row.patient_name }}">Detail</button>
+          </td>
         </tr>
         {% endfor %}
+        <tr data-tx-empty hidden><td colspan="5" class="text-center text-muted" aria-live="polite">Tidak ada transaksi yang cocok dengan pencarian.</td></tr>
       </tbody>
     </table>
   </div>
   {% endif %}
 </section>
+
+<dialog id="tx-detail-modal" class="modal" aria-labelledby="tx-modal-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="tx-modal-title" class="card-title">Detail Transaksi</h2>
+      <button type="button" class="btn btn-secondary btn-icon" data-close-dialog aria-label="Tutup detail transaksi">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="tx-detail-content" class="modal-body" aria-live="polite">
+      <p class="text-muted m-0">Memuat rincian transaksi...</p>
+    </div>
+  </div>
+</dialog>
 {% endif %}
 
 {% if can_stock %}

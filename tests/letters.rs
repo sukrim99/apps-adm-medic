@@ -1,6 +1,8 @@
 use apps_adm_medic::config::AppConfig;
 use apps_adm_medic::db::init_memory_pool;
-use apps_adm_medic::domain::{now_wib, today_wib, today_wib_plus_days, Role, VisitId};
+use apps_adm_medic::domain::{
+    calculate_age_years, now_wib, today_wib, today_wib_plus_days, Role, VisitId,
+};
 use apps_adm_medic::modules::billing_print::letters::list_letters_for_visit;
 use apps_adm_medic::modules::core_auth::{password, repo as auth_repo};
 use apps_adm_medic::web::{build_router, AppState};
@@ -223,12 +225,13 @@ async fn doctor_issues_all_three_letter_types_sequentially_and_audits_without_ph
     let mm = &today[5..7];
 
     // Doctor can view letter form
+    let expected_age = calculate_age_years("1990-05-15", &today).expect("valid patient age");
     let form_resp = get_page(&app, &format!("/letters/visit/{visit_id}"), &doctor_cookie).await;
     assert_eq!(form_resp.status(), StatusCode::OK);
     let form_html = read_body(form_resp).await;
     assert!(form_html.contains("Budi Santoso Rahasia"));
     assert!(form_html.contains("RM-000101"));
-    assert!(form_html.contains("15 Mei 1990"));
+    assert!(form_html.contains(&format!("{expected_age} thn")));
 
     // 1. Sick leave -> SKD/YYYY/MM/001
     let day2 = today_wib_plus_days(1);
@@ -487,7 +490,9 @@ async fn all_four_roles_can_print_a4_and_a5_with_clinic_header_and_doctor_sip() 
             assert!(html.contains("dr. Hendra Kusuma"));
             assert!(html.contains("SIP-445/2026/DKI"));
             assert!(html.contains("Budi Santoso Rahasia"));
-            assert!(html.contains("15 Mei 1990"));
+            let expected_age =
+                calculate_age_years("1990-05-15", &today).expect("valid patient age");
+            assert!(html.contains(&format!("{expected_age} tahun")));
             assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(&today)));
             assert!(html.contains(&apps_adm_medic::domain::format_date_short_id(&tomorrow)));
             assert!(html.contains("print-letter"));

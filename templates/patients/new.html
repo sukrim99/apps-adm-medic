@@ -16,8 +16,41 @@
   {% when None %}
   {% endmatch %}
 
+  {% if !duplicate_candidates.is_empty() %}
+  <div class="alert alert-warning mb-3" role="alert">
+    <div class="form-stack" style="width:100%;gap:10px;">
+      <div class="alert-body">
+        <svg class="ico ico-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <div>
+          <strong>Kemungkinan Pasien Sudah Terdaftar</strong>
+          <p class="m-0 mt-2">Periksa daftar pasien di bawah ini agar tidak terjadi Nomor RM ganda. Anda bisa membuka data pasien lama atau tetap menyimpan sebagai pasien baru.</p>
+        </div>
+      </div>
+      <div class="row-list">
+        {% for c in duplicate_candidates %}
+        <div class="toolbar" style="background:var(--sf);border:var(--b);border-radius:var(--r1);padding:10px 12px;color:var(--tx);">
+          <div>
+            <div class="flex-wrap-gap">
+              <span class="badge badge-brand mono">{{ c.rm_number }}</span>
+              <strong class="cell-title">{{ c.full_name }}</strong>
+              <span class="badge badge-warning">{{ c.match_reason }}</span>
+            </div>
+            <p class="cell-sub m-0 mt-2">Umur {{ c.age_display }}{% if !c.phone.is_empty() %} &middot; <span class="mono">{{ c.phone }}</span>{% endif %}</p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="/patients/{{ c.patient_id }}">Buka Pasien Ini</a>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
   <form method="post" action="/patients" class="form-stack">
     <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+    <input type="hidden" name="chief_complaint" value="{{ chief_complaint }}">
+    {% if confirm_duplicate %}
+    <input type="hidden" name="confirm_duplicate" value="1">
+    {% endif %}
     <p class="form-hint m-0">Kolom bertanda * wajib diisi; kolom lainnya bersifat opsional.</p>
     <div class="form-grid-3">
       <div class="form-group">
@@ -25,8 +58,8 @@
         <input id="full_name" name="full_name" type="text" required value="{{ full_name }}" placeholder="Sesuai KTP/KK">
       </div>
       <div class="form-group">
-        <label for="birth_date">Tanggal Lahir *</label>
-        <input id="birth_date" name="birth_date" type="date" required value="{{ birth_date }}">
+        <label for="age_years">Umur (Tahun) *</label>
+        <input id="age_years" name="age_years" type="number" min="0" max="150" class="mono" required value="{{ age_years }}" placeholder="Contoh: 35">
       </div>
       <div class="form-group">
         <label for="gender">Jenis Kelamin *</label>
@@ -69,8 +102,8 @@
 
     <div class="form-actions form-actions-end">
       <a class="btn btn-secondary" href="/patients">Batal</a>
-      <button type="submit" name="register_visit" value="0" class="btn btn-secondary">Simpan Data Pasien</button>
-      <button type="submit" name="register_visit" value="1" class="btn btn-primary">Simpan &amp; Langsung Daftarkan Antrean</button>
+      <button type="submit" name="register_visit" value="0" class="btn btn-secondary">{% if confirm_duplicate %}Tetap Simpan Sebagai Pasien Baru{% else %}Simpan Data Pasien{% endif %}</button>
+      <button type="submit" name="register_visit" value="1" class="btn btn-primary">{% if confirm_duplicate %}Tetap Simpan &amp; Daftarkan Antrean{% else %}Simpan &amp; Langsung Daftarkan Antrean{% endif %}</button>
     </div>
   </form>
 </section>

@@ -846,3 +846,281 @@ async fn emr_history_entry_points_patients_vitals_and_emr() {
         "EMR history missing full-screen link"
     );
 }
+
+#[tokio::test]
+async fn doctor_can_record_and_update_vitals_from_emr_with_htmx_rbac_and_audit() {
+    let clinic = setup().await;
+    let (doc_cookie, doc_csrf) = login(&clinic.app, "dokter").await;
+    let (asst_cookie, asst_csrf) = login(&clinic.app, "asisten").await;
+    let (resep_cookie, resep_csrf) = login(&clinic.app, "resep").await;
+
+    let vitals_uri = format!("/emr/{}/vitals", clinic.visit_id);
+
+    // 1. RBAC: Assistant and Receptionist must receive 403 on POST /emr/{visit_id}/vitals
+    for (label, cookie, csrf) in [
+        ("asisten", &asst_cookie, &asst_csrf),
+        ("resep", &resep_cookie, &resep_csrf),
+    ] {
+        let resp = post_form(
+            &clinic.app,
+            &vitals_uri,
+            cookie,
+            format!("_csrf={csrf}&systolic_mmhg=120&diastolic_mmhg=80"),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{label} must get 403");
+    }
+
+    // Missing CSRF -> 403
+    let no_csrf = post_form(
+        &clinic.app,
+        &vitals_uri,
+        &doc_cookie,
+        "systolic_mmhg=120&diastolic_mmhg=80".to_string(),
+    )
+    .await;
+    assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+
+    // 2. Doctor records vitals directly on a REGISTERED visit (non-HTMX -> 303 ?vitals_ok=1)
+    let first_resp = post_form(
+        &clinic.app,
+        &vitals_uri,
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&systolic_mmhg=125&diastolic_mmhg=82&heart_rate_bpm=78&temperature_c=37.6&respiratory_rate=20&weight_kg=64.5&height_cm=168&spo2_pct=98&notes=Pasien+langsung+masuk"
+        ),
+    )
+    .await;
+    assert_eq!(first_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        first_resp
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        format!("/emr/{}?vitals_ok=1", clinic.visit_id)
+    );
+
+    let status_after_first: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(clinic.visit_id)
+        .fetch_one(&clinic.pool)
+        .await
+        .unwrap();
+    assert_eq!(status_after_first, "VITALS_DONE");
+
+    let (sys1, dia1, temp1): (Option<i64>, Option<i64>, Option<f64>) = sqlx::query_as(
+        "SELECT systolic_mmhg, diastolic_mmhg, temperature_c FROM vitals WHERE visit_id = ?1;",
+    )
+    .bind(clinic.visit_id)
+    .fetch_one(&clinic.pool)
+    .await
+    .unwrap();
+    assert_eq!((sys1, dia1, temp1), (Some(125), Some(82), Some(37.6)));
+
+    // 3. Doctor corrects existing vitals via HTMX (HX-Request: true -> 200 OK partial without wiping SOAP)
+    let htmx_ok = clinic
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&vitals_uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(COOKIE, &doc_cookie)
+                .header("HX-Request", "true")
+                .body(Body::from(format!(
+                    "_csrf={doc_csrf}&systolic_mmhg=118&diastolic_mmhg=76&temperature_c=36.9&notes=Koreksi+tensi"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(htmx_ok.status(), StatusCode::OK);
+    let htmx_ok_html = String::from_utf8(
+        htmx_ok
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(htmx_ok_html.contains("118/76 mmHg"));
+    assert!(htmx_ok_html.contains("Tanda vital berhasil disimpan."));
+
+    let (sys2, dia2): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT systolic_mmhg, diastolic_mmhg FROM vitals WHERE visit_id = ?1;")
+            .bind(clinic.visit_id)
+            .fetch_one(&clinic.pool)
+            .await
+            .unwrap();
+    assert_eq!((sys2, dia2), (Some(118), Some(76)));
+
+    // 4. Invalid vitals: non-HTMX -> 400 Bad Request; HTMX -> 200 OK with error message & DB unchanged
+    let bad_non_htmx = post_form(
+        &clinic.app,
+        &vitals_uri,
+        &doc_cookie,
+        format!("_csrf={doc_csrf}&systolic_mmhg=80&diastolic_mmhg=90"),
+    )
+    .await;
+    assert_eq!(bad_non_htmx.status(), StatusCode::BAD_REQUEST);
+
+    let bad_htmx = clinic
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&vitals_uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(COOKIE, &doc_cookie)
+                .header("HX-Request", "true")
+                .body(Body::from(format!(
+                    "_csrf={doc_csrf}&systolic_mmhg=80&diastolic_mmhg=90"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_htmx.status(), StatusCode::OK);
+    let bad_htmx_html = String::from_utf8(
+        bad_htmx
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(bad_htmx_html.contains("Tekanan darah sistolik harus lebih tinggi dari diastolik."));
+
+    // DB remains unchanged after invalid submissions
+    let (sys_after_err, dia_after_err): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT systolic_mmhg, diastolic_mmhg FROM vitals WHERE visit_id = ?1;")
+            .bind(clinic.visit_id)
+            .fetch_one(&clinic.pool)
+            .await
+            .unwrap();
+    assert_eq!((sys_after_err, dia_after_err), (Some(118), Some(76)));
+
+    // 5. Audit logs for VITALS_RECORD contain zero PHI
+    let audit_summaries: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM audit_logs WHERE action = 'VITALS_RECORD' AND entity_id = ?1 ORDER BY id ASC;",
+    )
+    .bind(clinic.visit_id)
+    .fetch_all(&clinic.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_summaries.len(), 2);
+    for summary in &audit_summaries {
+        assert!(!summary.contains("Budi"));
+        assert!(!summary.contains("Rahasia"));
+        assert!(!summary.contains("Sulfa"));
+        assert!(!summary.contains("125"));
+        assert!(!summary.contains("118"));
+    }
+
+    // 6. Visit already DISPENSED -> 409 Conflict
+    sqlx::query("UPDATE visits SET status = 'DISPENSED' WHERE id = ?1;")
+        .bind(clinic.visit_no_rx_id)
+        .execute(&clinic.pool)
+        .await
+        .unwrap();
+    let conflict_resp = post_form(
+        &clinic.app,
+        &format!("/emr/{}/vitals", clinic.visit_no_rx_id),
+        &doc_cookie,
+        format!("_csrf={doc_csrf}&systolic_mmhg=120&diastolic_mmhg=80"),
+    )
+    .await;
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn emr_vitals_submit_rejects_all_empty_payload_and_preserves_existing_vitals() {
+    let clinic = setup().await;
+    let (doc_cookie, doc_csrf) = login(&clinic.app, "dokter").await;
+    let vitals_uri = format!("/emr/{}/vitals", clinic.visit_id);
+
+    // Seed initial vitals on a visit that already has chief_complaint = "Demam tinggi"
+    let seed_resp = post_form(
+        &clinic.app,
+        &vitals_uri,
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&systolic_mmhg=122&diastolic_mmhg=80&temperature_c=37.4&notes=Kondisi+awal"
+        ),
+    )
+    .await;
+    assert_eq!(seed_resp.status(), StatusCode::SEE_OTHER);
+
+    // Submitting ALL empty vital fields must be rejected (400 Bad Request) despite existing chief_complaint
+    let empty_non_htmx = post_form(
+        &clinic.app,
+        &vitals_uri,
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&systolic_mmhg=&diastolic_mmhg=&heart_rate_bpm=&temperature_c=&respiratory_rate=&weight_kg=&height_cm=&spo2_pct=&notes="
+        ),
+    )
+    .await;
+    assert_eq!(empty_non_htmx.status(), StatusCode::BAD_REQUEST);
+    let empty_html = String::from_utf8(
+        empty_non_htmx
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        empty_html.contains("Isi minimal satu angka tanda vital atau catatan pemeriksaan vital.")
+    );
+
+    // HTMX empty submit must also show validation error without wiping DB
+    let empty_htmx = clinic
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&vitals_uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(COOKIE, &doc_cookie)
+                .header("HX-Request", "true")
+                .body(Body::from(format!("_csrf={doc_csrf}&notes=+++")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_htmx.status(), StatusCode::OK);
+    let empty_htmx_html = String::from_utf8(
+        empty_htmx
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(empty_htmx_html
+        .contains("Isi minimal satu angka tanda vital atau catatan pemeriksaan vital."));
+
+    // Existing vitals in DB must remain completely intact
+    let (sys, dia, temp, notes): (Option<i64>, Option<i64>, Option<f64>, String) = sqlx::query_as(
+        "SELECT systolic_mmhg, diastolic_mmhg, temperature_c, notes FROM vitals WHERE visit_id = ?1;",
+    )
+    .bind(clinic.visit_id)
+    .fetch_one(&clinic.pool)
+    .await
+    .unwrap();
+    assert_eq!((sys, dia, temp), (Some(122), Some(80), Some(37.4)));
+    assert_eq!(notes, "Kondisi awal");
+}

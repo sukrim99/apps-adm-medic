@@ -16,6 +16,8 @@ pub fn router() -> Router<AppState> {
         .route("/patients/new", get(handlers::patient_new_page))
         .route("/patients/{id}", get(handlers::patient_detail))
         .route("/patients/{id}/edit", post(handlers::patient_edit))
+        .route("/patients/{id}/merge", post(handlers::patient_merge))
         .route("/visits", post(handlers::visit_register))
         .route("/visits/{id}/cancel", post(handlers::visit_cancel))
+        .route("/visits/{id}/delete", post(handlers::visit_delete))
 }

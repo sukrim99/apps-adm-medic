@@ -14,6 +14,10 @@ pub fn router() -> Router<AppState> {
             "/billing/tariffs",
             get(handlers::tariffs_index).post(handlers::tariff_create),
         )
+        .route(
+            "/billing/invoices/{invoice_id}/detail",
+            get(handlers::billing_invoice_detail),
+        )
         .route("/billing/{visit_id}", get(handlers::billing_detail))
         .route("/billing/{visit_id}/pay", post(handlers::billing_pay))
         .route("/billing/{visit_id}/void", post(handlers::billing_void))

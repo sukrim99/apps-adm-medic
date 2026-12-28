@@ -1,0 +1,60 @@
+<div class="form-stack">
+  <div class="toolbar">
+    <div>
+      <p class="cell-title mono m-0 text-brand">{{ invoice_number }}</p>
+      <p class="cell-sub m-0">{{ patient_name }} &middot; <span class="mono">{{ rm_number }}</span> &middot; {{ paid_at_display }}</p>
+    </div>
+    <span class="badge badge-success">{{ method_label }}</span>
+  </div>
+
+  {% if items.is_empty() %}
+  <div class="empty-state" style="padding:16px;">
+    <p class="empty-state-title m-0">Tidak ada rincian item transaksi</p>
+  </div>
+  {% else %}
+  <div class="table-card">
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Item Jasa / Obat</th>
+            <th scope="col" class="text-right">Qty</th>
+            <th scope="col" class="text-right">Harga</th>
+            <th scope="col" class="text-right">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in items %}
+          <tr>
+            <td>
+              <div class="cell-title">{{ item.item_name }}</div>
+              <div class="cell-sub">{{ item.item_type_label }}</div>
+            </td>
+            <td class="text-right mono">{{ item.qty }}</td>
+            <td class="text-right mono">{{ item.unit_price_label }}</td>
+            <td class="text-right mono"><strong>{{ item.line_total_label }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card card-compact" style="background:var(--sb);">
+    <div class="summary-row"><span>Subtotal</span><span class="mono">{{ subtotal_label }}</span></div>
+    {% if has_discount %}
+    <div class="summary-row"><span class="text-danger">Diskon</span><span class="mono text-danger">-{{ discount_label }}</span></div>
+    {% endif %}
+    <div class="summary-row"><strong>Total Bayar</strong><strong class="mono text-brand">{{ total_label }}</strong></div>
+    <div class="summary-row"><span>Diterima</span><span class="mono">{{ paid_label }}</span></div>
+    <div class="summary-row"><span>Kembalian</span><span class="mono">{{ change_label }}</span></div>
+  </div>
+
+  <div class="form-actions form-actions-end">
+    <button type="button" class="btn btn-secondary" data-close-dialog>Tutup</button>
+    {% if can_print_receipt %}
+    <a class="btn btn-primary" href="/billing/{{ visit_id }}/receipt?mode=thermal80">Cetak Struk</a>
+    {% endif %}
+  </div>
+</div>

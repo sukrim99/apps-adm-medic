@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apps_adm_medic::config::AppConfig;
 use apps_adm_medic::db::{apply_pending_restore, init_memory_pool, init_pool};
-use apps_adm_medic::domain::UserId;
+use apps_adm_medic::domain::{now_wib_plus_hours, today_wib, UserId};
+use apps_adm_medic::error::AppError;
+use apps_adm_medic::modules::core_auth::repo::create_session;
 use apps_adm_medic::modules::reports_backup::backup::{
-    cancel_pending_restore, is_valid_backup_filename, prune_old_backups, run_backup_now,
-    stage_backup_restore,
+    cancel_pending_restore, is_valid_backup_filename, mirror_backup_to_secondary,
+    prune_old_backups, run_backup_now, spawn_daily_maintenance_task, stage_backup_restore,
+    validate_upload_size, MAX_UPLOAD_BYTES,
 };
 use apps_adm_medic::web::{build_router, AppState};
 use axum::body::Body;
@@ -18,6 +21,23 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tower::ServiceExt;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+async fn remove_file_retry(path: &Path) {
+    for attempt in 0..25 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e)
+                if attempt < 24
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(32)) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("gagal menghapus file {}: {e}", path.display()),
+        }
+    }
+}
 
 fn make_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -394,7 +414,7 @@ async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
     let corrupt_err =
         stage_backup_restore(&pool, &backup_dir, &db_path, corrupt_name, UserId(admin_id)).await;
     assert!(corrupt_err.is_err());
-    std::fs::remove_file(backup_dir.join(corrupt_name)).unwrap();
+    remove_file_retry(&backup_dir.join(corrupt_name)).await;
 
     // Missing one of the 18 required tables -> rejected
     let incomplete_name = "clinic-20260102.db";
@@ -414,7 +434,7 @@ async fn backup_restore_stage_validate_cancel_apply_and_rbac() {
     )
     .await;
     assert!(incomplete_err.is_err());
-    std::fs::remove_file(&incomplete_path).unwrap();
+    remove_file_retry(&incomplete_path).await;
 
     // 2. Create a valid backup while clinic_name = 'Klinik Awal'
     let valid_backup_name = run_backup_now(&pool, &backup_dir, Some(UserId(admin_id)))
@@ -1040,6 +1060,300 @@ async fn backup_upload_enforces_rbac_and_csrf_without_leaving_temp_files() {
     )
     .await;
     assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn backup_mirrors_to_secondary_dir_with_identical_bytes_and_enforces_retention() {
+    let dir = make_temp_dir("secondary-mirror");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+    let secondary_dir = dir.join("flashdisk_backups");
+    std::fs::create_dir_all(&secondary_dir).expect("create secondary dir");
+
+    // Seed 32 older backup files + 1 unrelated note in secondary_dir so mirroring today's
+    // backup brings valid count to 33 and retention (30) prunes the 3 oldest.
+    for day in 1..=31 {
+        std::fs::write(
+            secondary_dir.join(format!("clinic-202601{day:02}.db")),
+            b"old",
+        )
+        .expect("seed old secondary backup");
+    }
+    std::fs::write(secondary_dir.join("clinic-20260201.db"), b"old")
+        .expect("seed old secondary backup feb");
+    std::fs::write(secondary_dir.join("catatan.txt"), b"keep")
+        .expect("seed unrelated secondary file");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        secondary_backup_dir: Some(secondary_dir.clone()),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+Mirror&doctor_name=dr.+Mirror&doctor_sip=SIP-M1&address=Jl.+Mirror&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Mirror&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+
+    let trigger = send_form(
+        &app,
+        "/admin/backup/now",
+        Some(&admin_cookie),
+        &format!("_csrf={admin_csrf}"),
+    )
+    .await;
+    assert_eq!(trigger.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        trigger.headers().get(LOCATION).expect("location header"),
+        "/admin/backup?msg=created"
+    );
+
+    let today_name = format!("clinic-{}.db", today_wib().replace('-', ""));
+    let primary_path = backup_dir.join(&today_name);
+    let mirrored_path = secondary_dir.join(&today_name);
+    assert!(primary_path.exists(), "primary backup must exist");
+    assert!(mirrored_path.exists(), "mirrored backup must exist");
+
+    let primary_bytes = std::fs::read(&primary_path).expect("read primary backup");
+    let mirrored_bytes = std::fs::read(&mirrored_path).expect("read mirrored backup");
+    assert_eq!(
+        primary_bytes, mirrored_bytes,
+        "secondary mirror bytes must be identical to primary backup"
+    );
+
+    // Retention check: 3 oldest pruned, 30 newest retained, unrelated file preserved, 0 .tmp files.
+    for day in 1..=3 {
+        assert!(
+            !secondary_dir
+                .join(format!("clinic-202601{day:02}.db"))
+                .exists(),
+            "oldest secondary backup clinic-202601{day:02}.db should be pruned"
+        );
+    }
+    assert!(secondary_dir.join("clinic-20260104.db").exists());
+    assert!(secondary_dir.join("catatan.txt").exists());
+
+    let valid_secondary_count = std::fs::read_dir(&secondary_dir)
+        .expect("read secondary_dir")
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| is_valid_backup_filename(n))
+        .count();
+    assert_eq!(valid_secondary_count, 30);
+
+    let leftover_tmp = std::fs::read_dir(&secondary_dir)
+        .expect("read secondary_dir")
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".tmp"))
+        .count();
+    assert_eq!(leftover_tmp, 0);
+
+    // Re-mirroring over an existing secondary file atomically replaces it.
+    let overwritten = mirror_backup_to_secondary(&primary_path, &secondary_dir, 30)
+        .await
+        .expect("re-mirror overwrite");
+    assert_eq!(overwritten, mirrored_path);
+    assert_eq!(
+        std::fs::read(&overwritten).expect("read re-mirrored"),
+        primary_bytes
+    );
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn backup_succeeds_non_fatally_when_secondary_dir_is_unavailable() {
+    let dir = make_temp_dir("secondary-unavailable");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+
+    // A regular file as parent guarantees create_dir_all fails deterministically on all OSes.
+    let blocking_file = dir.join("drive-not-mounted-blocker");
+    std::fs::write(&blocking_file, b"not a directory").expect("create blocking file");
+    let unavailable_secondary = blocking_file.join("clinic-mirror");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    let cfg = AppConfig {
+        database_path: db_path.clone(),
+        backup_dir: backup_dir.clone(),
+        secondary_backup_dir: Some(unavailable_secondary.clone()),
+        ..AppConfig::default()
+    };
+    let app = build_router(AppState::new(pool.clone(), cfg));
+
+    let setup_body = "clinic_name=Klinik+NonFatal&doctor_name=dr.+NF&doctor_sip=SIP-NF&address=Jl.+NF&phone=081234&thermal_width_mm=80&admin_full_name=Admin+NF&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+
+    let trigger = send_form(
+        &app,
+        "/admin/backup/now",
+        Some(&admin_cookie),
+        &format!("_csrf={admin_csrf}"),
+    )
+    .await;
+    assert_eq!(trigger.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        trigger.headers().get(LOCATION).expect("location header"),
+        "/admin/backup?msg=created_mirror_warn"
+    );
+
+    let warn_page = send_get(
+        &app,
+        "/admin/backup?msg=created_mirror_warn",
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(warn_page.status(), StatusCode::OK);
+    let warn_html = read_html(warn_page).await;
+    assert!(
+        warn_html.contains("alert-warning"),
+        "backup page must render warning alert when mirror fails"
+    );
+    assert!(
+        warn_html.contains("Cadangan lokal berhasil disimpan, tetapi salinan ke folder cadangan sekunder gagal. Periksa apakah flashdisk/drive terpasang."),
+        "backup page must show mirror failure warning text"
+    );
+
+    let today_name = format!("clinic-{}.db", today_wib().replace('-', ""));
+    let primary_path = backup_dir.join(&today_name);
+    assert!(
+        primary_path.exists(),
+        "primary local backup must still succeed when secondary mirror is unavailable"
+    );
+    let primary_bytes = std::fs::read(&primary_path).expect("read primary backup");
+    assert!(primary_bytes.starts_with(b"SQLite format 3\0"));
+
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'DB_BACKUP' AND entity_type = 'backup';",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("query audit_logs");
+    assert_eq!(audit_count, 1);
+
+    // Direct helper call confirms secondary failure surfaces as Err before non-fatal handling.
+    let direct_err = mirror_backup_to_secondary(&primary_path, &unavailable_secondary, 30).await;
+    assert!(
+        direct_err.is_err(),
+        "mirror_backup_to_secondary must return Err for unavailable secondary_dir"
+    );
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backup_upload_limit_is_250_mb_and_error_mentions_250_mb() {
+    assert_eq!(MAX_UPLOAD_BYTES, 250 * 1024 * 1024);
+    assert!(validate_upload_size(MAX_UPLOAD_BYTES).is_ok());
+
+    let err = validate_upload_size(MAX_UPLOAD_BYTES + 1)
+        .expect_err("payload over 250 MB must be rejected");
+    match err {
+        AppError::Validation(msg) => {
+            assert!(
+                msg.contains("250 MB"),
+                "expected error message to mention 250 MB, got: {msg}"
+            );
+            assert!(
+                !msg.contains(" 50 MB"),
+                "error message must not contain stale 50 MB limit: {msg}"
+            );
+        }
+        other => panic!("expected AppError::Validation, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn daily_maintenance_task_cleans_expired_sessions_and_mirrors_daily_backup() {
+    let dir = make_temp_dir("daily-maintenance");
+    let db_path = dir.join("clinic.db");
+    let backup_dir = dir.join("backups");
+    let secondary_dir = dir.join("secondary");
+
+    let pool = init_pool(&db_path).await.expect("init file pool");
+    sqlx::query(
+        "INSERT INTO users (username, full_name, role, password_hash, is_active, created_at, updated_at)
+         VALUES ('admin', 'Admin Uji', 'ADMIN', 'hash-unused', 1, '2026-12-22T09:00:00+07:00', '2026-12-22T09:00:00+07:00');",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed user");
+    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin';")
+        .fetch_one(&pool)
+        .await
+        .expect("query user id");
+
+    create_session(
+        &pool,
+        UserId(user_id),
+        "expired-hash-maint",
+        "csrf-exp",
+        &now_wib_plus_hours(-3),
+    )
+    .await
+    .expect("seed expired session");
+    create_session(
+        &pool,
+        UserId(user_id),
+        "active-hash-maint",
+        "csrf-act",
+        &now_wib_plus_hours(6),
+    )
+    .await
+    .expect("seed active session");
+
+    spawn_daily_maintenance_task(
+        pool.clone(),
+        backup_dir.clone(),
+        Some(secondary_dir.clone()),
+    );
+
+    let today_name = format!("clinic-{}.db", today_wib().replace('-', ""));
+    let primary_path = backup_dir.join(&today_name);
+    let secondary_path = secondary_dir.join(&today_name);
+
+    let mut done = false;
+    for _ in 0..80 {
+        let remaining_sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions;")
+            .fetch_one(&pool)
+            .await
+            .expect("count sessions");
+        if remaining_sessions == 1 && primary_path.exists() && secondary_path.exists() {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        done,
+        "daily maintenance task should clean expired session and mirror daily backup on startup"
+    );
+
+    let active_exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE token_hash = 'active-hash-maint';")
+            .fetch_one(&pool)
+            .await
+            .expect("check active session");
+    assert_eq!(active_exists, 1);
+    assert_eq!(
+        std::fs::read(&primary_path).expect("read primary"),
+        std::fs::read(&secondary_path).expect("read secondary")
+    );
 
     pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);

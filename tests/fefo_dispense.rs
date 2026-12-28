@@ -347,7 +347,7 @@ async fn fefo_dispense_skips_expired_splits_batches_and_restores_on_cancel() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "/?msg=dispensed"
+        "/pharmacy/dispense?msg=dispensed"
     );
 
     let rem_exp: i64 =
@@ -602,4 +602,170 @@ async fn fefo_dispense_enforces_rbac_and_csrf() {
     )
     .await;
     assert_eq!(missing_csrf.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn fefo_dispense_allows_dispensing_when_active_stock_is_below_min_stock() {
+    let (app, pool, users) = setup().await;
+    let (asst_cookie, asst_csrf) = login(&app, "asisten").await;
+
+    let visit_id = seed_patient_and_visit(
+        &pool,
+        "RM-004",
+        "A-004",
+        "",
+        users.doctor_id,
+        users.admin_id,
+    )
+    .await;
+
+    // Seed medicine with min_stock = 10, active_stock = 5, rx qty = 3 (qty <= active_stock <= min_stock)
+    let now = now_wib();
+    let med_id = sqlx::query(
+        "INSERT INTO medicines (code, name, unit, category, sell_price, min_stock, is_active, created_at, updated_at)
+         VALUES ('OB-LOW-1', 'Cefadroxil 500mg', 'kapsul', 'Antibiotik', 4000, 10, 1, ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let future_ed = today_wib_plus_days(90);
+    let batch_id = seed_batch(&pool, med_id, "B-LOW-1", &future_ed, 5).await;
+
+    let rx_id = seed_prescription(&pool, visit_id, users.doctor_id).await;
+    seed_prescription_item(&pool, rx_id, med_id, 3, "2x1 sesudah makan", 4000).await;
+
+    let (detail_st, detail_html) = get_text(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asst_cookie,
+    )
+    .await;
+    assert_eq!(detail_st, StatusCode::OK);
+    assert!(detail_html.contains("B-LOW-1 (-3)"));
+    assert!(!detail_html.contains("Stok aktif kurang"));
+
+    // Dispense MUST succeed (303) even though active_stock (5) <= min_stock (10)
+    let resp = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asst_cookie,
+        format!("_csrf={asst_csrf}"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/pharmacy/dispense?msg=dispensed"
+    );
+
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(batch_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 2);
+
+    let visit_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(visit_status, "DISPENSED");
+}
+
+#[tokio::test]
+async fn fefo_dispense_auto_advances_to_next_pending_prescription_with_flash() {
+    let (app, pool, users) = setup().await;
+    let (asst_cookie, asst_csrf) = login(&app, "asisten").await;
+
+    let v1 = seed_patient_and_visit(
+        &pool,
+        "RM-010",
+        "A-010",
+        "",
+        users.doctor_id,
+        users.admin_id,
+    )
+    .await;
+    let v2 = seed_patient_and_visit(
+        &pool,
+        "RM-011",
+        "A-011",
+        "Sulfa",
+        users.doctor_id,
+        users.admin_id,
+    )
+    .await;
+
+    let med1 = seed_medicine(&pool, "OB-301", "Paracetamol 500mg", "tablet", 2000).await;
+    let med2 = seed_medicine(&pool, "OB-302", "Ambroxol 30mg", "tablet", 3000).await;
+    let future_ed = today_wib_plus_days(120);
+    seed_batch(&pool, med1, "B-P1", &future_ed, 20).await;
+    seed_batch(&pool, med2, "B-P2", &future_ed, 20).await;
+
+    let rx1 = seed_prescription(&pool, v1, users.doctor_id).await;
+    seed_prescription_item(&pool, rx1, med1, 4, "3x1", 2000).await;
+    let rx2 = seed_prescription(&pool, v2, users.doctor_id).await;
+    seed_prescription_item(&pool, rx2, med2, 6, "3x1 sesudah makan", 3000).await;
+
+    // Dispense first prescription -> auto-advances to second pending prescription with flash
+    let resp1 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{v1}"),
+        &asst_cookie,
+        format!("_csrf={asst_csrf}"),
+    )
+    .await;
+    assert_eq!(resp1.status(), StatusCode::SEE_OTHER);
+    let expected_next = format!("/pharmacy/dispense/{v2}?msg=dispensed");
+    assert_eq!(
+        resp1
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        expected_next
+    );
+
+    let (next_st, next_html) = get_text(&app, &expected_next, &asst_cookie).await;
+    assert_eq!(next_st, StatusCode::OK);
+    assert!(next_html.contains("Obat berhasil diserahkan"));
+    assert!(next_html.contains("Pasien siap menuju Kasir."));
+    assert!(next_html.contains("A-011"));
+    assert!(next_html.contains("RM-011"));
+    assert!(next_html.contains("Ambroxol 30mg"));
+
+    // Dispense last remaining prescription -> redirects to queue list with flash
+    let resp2 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{v2}"),
+        &asst_cookie,
+        format!("_csrf={asst_csrf}"),
+    )
+    .await;
+    assert_eq!(resp2.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp2
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/pharmacy/dispense?msg=dispensed"
+    );
+
+    let (empty_st, empty_html) =
+        get_text(&app, "/pharmacy/dispense?msg=dispensed", &asst_cookie).await;
+    assert_eq!(empty_st, StatusCode::OK);
+    assert!(empty_html.contains("Obat berhasil diserahkan"));
+    assert!(empty_html.contains("Tidak ada resep yang menunggu"));
 }

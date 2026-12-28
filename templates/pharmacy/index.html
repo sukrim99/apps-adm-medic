@@ -142,7 +142,7 @@
       </div>
       <div class="form-group">
         <label for="min_stock">Batas Stok Minimum *</label>
-        <input id="min_stock" name="min_stock" type="number" min="0" class="mono" required value="10">
+        <input id="min_stock" name="min_stock" type="number" min="0" class="mono" required value="5">
       </div>
     </div>
     <div class="form-actions form-actions-end">
@@ -174,7 +174,7 @@
     {% else %}
     <div class="rx-queue-list">
       {% for rx in pending_rx %}
-      <a href="/pharmacy/dispense/{{ rx.visit_id }}" class="rx-queue-item{% if rx.is_selected %} is-selected{% endif %}">
+      <a href="/pharmacy/dispense/{{ rx.visit_id }}" class="rx-queue-item{% if rx.is_selected %} is-selected{% endif %}"{% if rx.is_selected %} aria-current="true"{% endif %}>
         <div>
           <div class="flex-wrap-gap">
             <span class="mono" style="font-weight:700;color:var(--pt);">{{ rx.queue_number }}</span>
@@ -214,6 +214,7 @@
         <h2 class="card-title">Detail Resep &mdash; {{ sel.patient_name }} ({{ sel.queue_number }})</h2>
         <p class="page-subtitle">Diresepkan oleh {{ sel.doctor_name }} &middot; Diagnosa: {{ sel.diagnosis }}</p>
       </div>
+      <span class="badge badge-info">{{ sel.prescription_status }}</span>
     </div>
     <div class="table-card mb-3">
       <div class="table-wrap">
@@ -230,7 +231,7 @@
             <tr>
               <td>
                 <div class="cell-title">{{ it.medicine_name }}</div>
-                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}</div>
+                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}{% if it.is_low_stock && !it.is_short %}<span class="badge badge-warning" style="margin-left:6px;">Stok Menipis</span>{% endif %}</div>
               </td>
               <td>
                 <div class="mono" style="font-weight:600;">{{ it.qty }} {{ it.unit }}</div>
@@ -254,7 +255,7 @@
       {% if sel.can_dispense %}
       <form method="post" action="/pharmacy/dispense/{{ sel.visit_id }}" class="inline-form">
         <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-        <button type="submit" class="btn btn-primary">
+        <button type="submit" class="btn btn-primary"{% if sel.has_shortage %} disabled aria-disabled="true"{% endif %}>
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
           <span>Serahkan Obat</span>
         </button>

@@ -74,7 +74,7 @@
         <div class="form-group">
           <label for="backup_file">Pilih File Cadangan (.db)</label>
           <input id="backup_file" name="backup_file" type="file" accept=".db" required aria-describedby="backup_file_hint">
-          <span id="backup_file_hint" class="form-hint">Maksimal 50 MB. Sistem memeriksa keutuhan file data klinik dan membuat cadangan pengaman otomatis sebelum diterapkan saat aplikasi dibuka ulang.</span>
+          <span id="backup_file_hint" class="form-hint">Maksimal 250 MB. Sistem memeriksa keutuhan file data klinik dan membuat cadangan pengaman otomatis sebelum diterapkan saat aplikasi dibuka ulang.</span>
         </div>
         <div class="form-actions form-actions-end">
           <button type="submit" class="btn btn-primary">Unggah &amp; Jadwalkan Pemulihan</button>
@@ -144,6 +144,14 @@
         <span class="text-muted">Folder Penyimpanan Lokal</span>
         <span class="batch-pill" style="word-break:break-all;">{{ backup_dir_display }}</span>
       </div>
+      {% match secondary_backup_dir_display %}
+      {% when Some with (sec_dir) %}
+      <div class="info-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+        <span class="text-muted">Folder Cadangan Sekunder</span>
+        <span class="batch-pill" style="word-break:break-all;">{{ sec_dir }}</span>
+      </div>
+      {% when None %}
+      {% endmatch %}
     </div>
     <div class="alert alert-info" role="status">
       <span>Sistem menjalankan pencadangan otomatis harian dengan penyimpanan otomatis selama <strong>30 hari terakhir</strong>. File lebih lama dari 30 hari dibersihkan otomatis agar ruang penyimpanan tetap lega.</span>

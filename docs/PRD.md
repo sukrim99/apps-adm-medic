@@ -26,7 +26,7 @@ Modul disusun berurutan sesuai arah dependensi (tanpa siklus):
 
 **Urutan bangun:** `core-auth` → `patients-queue` & `pharmacy-stock` → `vitals-triage` → `emr-rx` → `billing-print` → `reports-backup`.
 
-## 3. Pengguna & Matriks Hak Akses (RBAC — Selaras `v1.7`)
+## 3. Pengguna & Matriks Hak Akses (RBAC — Selaras `v1.9`)
 
 Sistem menyimpan **4 role** di database (`ADMIN`, `RECEPTIONIST`, `ASSISTANT`, `DOCTOR`), diverifikasi ketat di sisi server pada setiap route handler:
 
@@ -34,8 +34,8 @@ Sistem menyimpan **4 role** di database (`ADMIN`, `RECEPTIONIST`, `ASSISTANT`, `
 |---|:---:|:---:|:---:|:---:|
 | Kelola akun user, reset sandi, tarif tindakan, profil klinik, backup/pulihkan (termasuk unggah `.db`) | **Ya** | **Ya** | Tidak | Tidak |
 | Pendaftaran pasien baru & edit biodata pasien | Ya | Ya | Ya | Ya |
-| Buat kunjungan & kelola antrean harian | Ya | Ya | Ya | Ya |
-| Input tanda vital & skrining awal (`vitals`) | Ya | Ya | Ya | Tidak |
+| Buat kunjungan & kelola antrean harian (termasuk hapus kunjungan batal tanpa data klinis) | Ya | Ya | Ya | Ya |
+| Input tanda vital & skrining awal (`vitals`, termasuk langsung di Ruang Dokter) | Ya | Ya | Ya | Tidak |
 | Input/revisi Rekam Medis (SOAP), diagnosa & resep | **Ya** | **Ya** | Tidak | Tidak |
 | Lihat Riwayat Rekam Medis lengkap (mode baca saja `/emr/history/:id`) | **Ya** | **Ya** | **Ya** | Tidak |
 | Kelola master obat (tambah/ubah/nonaktifkan) & stok masuk/opname | **Ya** | **Ya** | **Ya** | Tidak |
@@ -44,12 +44,13 @@ Sistem menyimpan **4 role** di database (`ADMIN`, `RECEPTIONIST`, `ASSISTANT`, `
 | Koreksi / batalkan (`VOID`) pembayaran lunas | **Ya** | **Ya** | Tidak | Tidak |
 | Buat surat (sakit, sehat, rujukan) | **Ya** | **Ya** | Tidak | Tidak |
 | Cetak ulang surat medis & struk (termasuk dari profil pasien) | Ya | Ya | Ya | Ya |
-| Lihat laporan & ekspor Excel/CSV | Ya | Ya | Stok | Kunjungan & Pendapatan |
+| Lihat laporan & ekspor Excel/CSV | Ya | Ya | **Ya** *(Kunjungan, Pendapatan & Stok)* | Kunjungan & Pendapatan |
 
-*Catatan kebijakan klinis & keamanan `v1.7`:*
+*Catatan kebijakan klinis & keamanan `v1.9`:*
+- **Otoritas Laporan Asisten:** Peran `ASSISTANT` memiliki akses penuh yang sama dengan `DOCTOR` dan `ADMIN` untuk seluruh bagian Laporan (Kunjungan, Pendapatan/Omzet, Stok, Rekap Harian, Detail Transaksi, serta ekspor CSV/Excel).
 - **Diagnosa di Farmasi:** `mr.assessment` (diagnosa dokter) secara eksplisit tetap ditampilkan kepada peran `ASSISTANT` di layar Farmasi (`/pharmacy` dan `/pharmacy/dispense/:id`) untuk membantu konseling aturan pakai obat saat penyerahan.
 - **Riwayat RM Mode Baca:** `ADMIN`, `DOCTOR`, dan `ASSISTANT` dapat membaca riwayat kunjungan lampau lengkap (`/emr/history/:id`, tanpa form edit), sedangkan `RECEPTIONIST` ditolak server dengan HTTP `403 Forbidden`.
-- **Keamanan Auth, Kasir & Backup:** `POST /login` dilindungi pembatasan percobaan gagal (maks. 5 kali per 15 menit per username -> HTTP `429`), reset kata sandi otomatis mencabut seluruh sesi lama staf, void pembayaran kasir tercatat di `audit_logs`, dan pemulihan backup `.db` (baik dari daftar lokal maupun unggah file `.db` dari flashdisk maks. 50 MB) melakukan verifikasi magic header SQLite + uji integritas 18 tabel wajib + cadangan pengaman `pre-restore-*.db` sebelum diterapkan saat restart.
+- **Keamanan Auth, Kasir & Backup:** `POST /login` dilindungi pembatasan percobaan gagal (maks. 5 kali per 15 menit per username -> HTTP `429`), reset kata sandi otomatis mencabut seluruh sesi lama staf, void pembayaran kasir tercatat di `audit_logs`, penghapusan kunjungan batal hanya diizinkan jika nol data klinis/tagihan, dan pemulihan backup `.db` melakukan verifikasi magic header SQLite + uji integritas 18 tabel wajib + cadangan pengaman `pre-restore-*.db` sebelum diterapkan saat restart.
 
 ## 4. Alur Operasional End-to-End (V1)
 

@@ -1,5 +1,39 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
+
+static TIMEZONE_OFFSET_HOURS: AtomicI32 = AtomicI32::new(7);
+
+pub fn set_timezone_offset_hours(hours: i32) {
+    TIMEZONE_OFFSET_HOURS.store(hours.clamp(-12, 14), Ordering::Release);
+}
+
+pub fn timezone_offset_hours() -> i32 {
+    TIMEZONE_OFFSET_HOURS.load(Ordering::Acquire)
+}
+
+pub fn timezone_label_for_offset(offset: i32) -> String {
+    match offset.clamp(-12, 14) {
+        7 => "WIB".to_string(),
+        8 => "WITA".to_string(),
+        9 => "WIT".to_string(),
+        0 => "UTC".to_string(),
+        o if o > 0 => format!("UTC+{o}"),
+        o => format!("UTC{o}"),
+    }
+}
+
+pub fn timezone_label() -> String {
+    timezone_label_for_offset(timezone_offset_hours())
+}
+
+pub fn format_offset_suffix(offset: i32) -> String {
+    let clamped = offset.clamp(-12, 14);
+    let sign = if clamped < 0 { '-' } else { '+' };
+    let abs = clamped.unsigned_abs();
+    format!("{sign}{abs:02}:00")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UserId(pub i64);
@@ -159,15 +193,13 @@ impl Role {
 
     pub fn can_view_visits_report(self) -> bool {
         match self {
-            Role::Admin | Role::Doctor | Role::Receptionist => true,
-            Role::Assistant => false,
+            Role::Admin | Role::Doctor | Role::Assistant | Role::Receptionist => true,
         }
     }
 
     pub fn can_view_revenue_report(self) -> bool {
         match self {
-            Role::Admin | Role::Doctor | Role::Receptionist => true,
-            Role::Assistant => false,
+            Role::Admin | Role::Doctor | Role::Assistant | Role::Receptionist => true,
         }
     }
 
@@ -443,25 +475,35 @@ impl LetterType {
 }
 
 pub fn now_wib() -> String {
-    (Utc::now() + Duration::hours(7))
-        .format("%Y-%m-%dT%H:%M:%S+07:00")
-        .to_string()
+    let offset = timezone_offset_hours();
+    let dt = Utc::now() + Duration::hours(i64::from(offset));
+    format!(
+        "{}{}",
+        dt.format("%Y-%m-%dT%H:%M:%S"),
+        format_offset_suffix(offset)
+    )
 }
 
 pub fn now_wib_plus_hours(hours: i64) -> String {
-    (Utc::now() + Duration::hours(7 + hours))
-        .format("%Y-%m-%dT%H:%M:%S+07:00")
-        .to_string()
+    let offset = timezone_offset_hours();
+    let dt = Utc::now() + Duration::hours(i64::from(offset) + hours);
+    format!(
+        "{}{}",
+        dt.format("%Y-%m-%dT%H:%M:%S"),
+        format_offset_suffix(offset)
+    )
 }
 
 pub fn today_wib() -> String {
-    (Utc::now() + Duration::hours(7))
+    let offset = timezone_offset_hours();
+    (Utc::now() + Duration::hours(i64::from(offset)))
         .format("%Y-%m-%d")
         .to_string()
 }
 
 pub fn today_wib_plus_days(days: i64) -> String {
-    (Utc::now() + Duration::hours(7) + Duration::days(days))
+    let offset = timezone_offset_hours();
+    (Utc::now() + Duration::hours(i64::from(offset)) + Duration::days(days))
         .format("%Y-%m-%d")
         .to_string()
 }
@@ -503,7 +545,8 @@ fn short_month_id(month: u32) -> &'static str {
 }
 
 pub fn today_display_id() -> String {
-    let dt = Utc::now() + Duration::hours(7);
+    let offset = timezone_offset_hours();
+    let dt = Utc::now() + Duration::hours(i64::from(offset));
     let weekday = match dt.weekday() {
         Weekday::Mon => "Senin",
         Weekday::Tue => "Selasa",
@@ -540,7 +583,7 @@ pub fn format_time_wib(iso_ts: &str) -> String {
                 && hhmm.as_bytes()[3].is_ascii_digit()
                 && hhmm.as_bytes()[4].is_ascii_digit() =>
         {
-            format!("{hhmm} WIB")
+            format!("{hhmm} {}", timezone_label())
         }
         _ => "-".to_string(),
     }
@@ -672,8 +715,8 @@ mod tests {
         assert!(Role::Assistant.can_dispense_medicine());
         assert!(Role::Assistant.can_use_billing());
         assert!(!Role::Assistant.can_issue_letters());
-        assert!(!Role::Assistant.can_view_visits_report());
-        assert!(!Role::Assistant.can_view_revenue_report());
+        assert!(Role::Assistant.can_view_visits_report());
+        assert!(Role::Assistant.can_view_revenue_report());
         assert!(Role::Assistant.can_view_stock_report());
         assert!(!Role::Assistant.can_manage_backup());
 
@@ -697,9 +740,38 @@ mod tests {
 
     #[test]
     fn wib_timestamp_format_contains_offset() {
+        assert_eq!(timezone_offset_hours(), 7);
+        assert_eq!(timezone_label(), "WIB");
         assert!(now_wib().ends_with("+07:00"));
         assert_eq!(today_wib().len(), 10);
         assert_eq!(today_wib_plus_days(60).len(), 10);
+    }
+
+    #[test]
+    fn timezone_offset_pure_helpers_format_labels_and_suffixes() {
+        assert_eq!(format_offset_suffix(7), "+07:00");
+        assert_eq!(timezone_label_for_offset(7), "WIB");
+
+        assert_eq!(format_offset_suffix(8), "+08:00");
+        assert_eq!(timezone_label_for_offset(8), "WITA");
+
+        assert_eq!(format_offset_suffix(9), "+09:00");
+        assert_eq!(timezone_label_for_offset(9), "WIT");
+
+        assert_eq!(format_offset_suffix(0), "+00:00");
+        assert_eq!(timezone_label_for_offset(0), "UTC");
+
+        assert_eq!(format_offset_suffix(-5), "-05:00");
+        assert_eq!(timezone_label_for_offset(-5), "UTC-5");
+
+        assert_eq!(format_offset_suffix(5), "+05:00");
+        assert_eq!(timezone_label_for_offset(5), "UTC+5");
+
+        // Bounds clamped safely to [-12, 14]
+        assert_eq!(format_offset_suffix(-99), "-12:00");
+        assert_eq!(timezone_label_for_offset(-99), "UTC-12");
+        assert_eq!(format_offset_suffix(99), "+14:00");
+        assert_eq!(timezone_label_for_offset(99), "UTC+14");
     }
 
     #[test]
@@ -762,7 +834,8 @@ mod tests {
         assert!(Role::Receptionist.can_view_revenue_report());
         assert!(!Role::Receptionist.can_view_stock_report());
         assert!(Role::Assistant.can_view_stock_report());
-        assert!(!Role::Assistant.can_view_revenue_report());
+        assert!(Role::Assistant.can_view_visits_report());
+        assert!(Role::Assistant.can_view_revenue_report());
         assert!(Role::Admin.can_manage_backup());
         assert!(Role::Doctor.can_manage_backup());
         assert!(!Role::Assistant.can_manage_backup());

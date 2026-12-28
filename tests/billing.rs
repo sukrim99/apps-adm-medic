@@ -775,3 +775,926 @@ async fn void_paid_invoice_reopens_visit_audits_and_allows_repayment_with_rbac()
     .await;
     assert_eq!(doc_void.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn formatted_rupiah_paid_and_discount_amounts_are_parsed_strictly() {
+    let (app, pool, admin_id) = setup().await;
+    let (cookie, csrf) = login(&app, "resep").await;
+    let (visit_id, invoice_id) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-008",
+        "Pasien Format Rupiah",
+        "RM-000008",
+        "DISPENSED",
+    )
+    .await;
+
+    // Invalid formatted amounts -> 400 Bad Request
+    for bad_body in [
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=10.abc"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=-5.000"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=65,50"),
+        format!("_csrf={csrf}&discount_amount=5.abc&payment_method=CASH&paid_amount=100.000"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=50.00"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=50.5"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=1..000"),
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=.500"),
+    ] {
+        let resp = post_form(
+            &app,
+            &format!("/billing/{visit_id}/pay"),
+            &cookie,
+            bad_body.clone(),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {bad_body}"
+        );
+    }
+
+    // Valid Indonesian thousand-dot formatted amounts: subtotal 65.000, discount 5.000 -> total 60.000, paid 100.000 -> change 40.000
+    let ok_resp = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &cookie,
+        format!("_csrf={csrf}&discount_amount=5.000&payment_method=CASH&paid_amount=100.000"),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::SEE_OTHER);
+
+    let (discount, total, paid, change, status): (i64, i64, i64, i64, String) = sqlx::query_as(
+        "SELECT discount_amount, total_amount, paid_amount, change_amount, status FROM invoices WHERE id = ?1;",
+    )
+    .bind(invoice_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(discount, 5_000);
+    assert_eq!(total, 60_000);
+    assert_eq!(paid, 100_000);
+    assert_eq!(change, 40_000);
+    assert_eq!(status, "PAID");
+}
+
+#[tokio::test]
+async fn billing_pay_auto_advances_to_next_pending_and_shows_previous_receipt_link() {
+    let (app, pool, admin_id) = setup().await;
+    let (cookie, csrf) = login(&app, "resep").await;
+    let (v1, _inv1) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-020",
+        "Pasien Antre Satu",
+        "RM-000020",
+        "DISPENSED",
+    )
+    .await;
+    let (v2, _inv2) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-021",
+        "Pasien Antre Dua",
+        "RM-000021",
+        "DISPENSED",
+    )
+    .await;
+
+    let pay_resp = post_form(
+        &app,
+        &format!("/billing/{v1}/pay"),
+        &cookie,
+        format!("_csrf={csrf}&discount_amount=0&payment_method=CASH&paid_amount=65000"),
+    )
+    .await;
+    assert_eq!(pay_resp.status(), StatusCode::SEE_OTHER);
+    let expected_location = format!("/billing/{v2}?msg=paid&paid_visit={v1}");
+    assert_eq!(
+        pay_resp.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        expected_location
+    );
+
+    let next_page = get_page(&app, &expected_location, &cookie).await;
+    assert_eq!(next_page.status(), StatusCode::OK);
+    let html = read_body(next_page).await;
+    assert!(html.contains("pending-queue-list"));
+    assert!(html.contains("A-021"));
+    assert!(html.contains("Pasien Antre Dua"));
+    assert!(html.contains("Cetak Struk Pasien Sebelumnya"));
+    assert!(html.contains(&format!("/billing/{v1}/receipt?mode=thermal80")));
+    assert!(html.contains("Pasien Antre Satu"));
+}
+
+#[tokio::test]
+async fn billing_invoice_detail_modal_returns_items_and_404_when_missing() {
+    let (app, pool, admin_id) = setup().await;
+    let (cookie, csrf) = login(&app, "resep").await;
+    let (visit_id, invoice_id) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-022",
+        "Pasien Modal Detail",
+        "RM-000022",
+        "DISPENSED",
+    )
+    .await;
+
+    let pay_resp = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &cookie,
+        format!("_csrf={csrf}&discount_amount=5000&payment_method=CASH&paid_amount=100000"),
+    )
+    .await;
+    assert_eq!(pay_resp.status(), StatusCode::SEE_OTHER);
+
+    let detail_resp = get_page(
+        &app,
+        &format!("/billing/invoices/{invoice_id}/detail"),
+        &cookie,
+    )
+    .await;
+    assert_eq!(detail_resp.status(), StatusCode::OK);
+    let html = read_body(detail_resp).await;
+    assert!(html.contains("Pasien Modal Detail"));
+    assert!(html.contains("RM-000022"));
+    assert!(html.contains("Konsultasi Dokter Umum"));
+    assert!(html.contains("Paracetamol 500mg"));
+    assert!(html.contains("Rp 60.000"));
+    assert!(html.contains(&format!("/billing/{visit_id}/receipt?mode=thermal80")));
+
+    let missing_resp = get_page(&app, "/billing/invoices/999999/detail", &cookie).await;
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn void_invoice_with_return_stock_restores_fefo_batches_and_prevents_double_return() {
+    let (app, pool, admin_id) = setup().await;
+    let (admin_cookie, admin_csrf) = login(&app, "admin").await;
+    let (asisten_cookie, asisten_csrf) = login(&app, "asisten").await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+
+    let now = now_wib();
+    let today = today_wib();
+    let exp_1 = apps_adm_medic::domain::today_wib_plus_days(60);
+    let exp_2 = apps_adm_medic::domain::today_wib_plus_days(180);
+
+    // 1. Seed patient, medicine with 2 FEFO batches (B-1 qty 3, B-2 qty 10), visit (EXAMINED), prescription (PENDING qty 5), and invoice
+    let patient_id = sqlx::query(
+        "INSERT INTO patients (rm_number, full_name, birth_date, gender, created_at, updated_at)
+         VALUES ('RM-000099', 'Pasien Retur Rahasia', '1991-03-10', 'L', ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let med_id = sqlx::query(
+        "INSERT INTO medicines (code, name, unit, sell_price, min_stock, is_active, created_at, updated_at)
+         VALUES ('OB-RET-1', 'Amoxicillin Rahasia 500mg', 'kaplet', 4000, 5, 1, ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let b1_id = sqlx::query(
+        "INSERT INTO medicine_batches (medicine_id, batch_number, expiry_date, buy_price, qty_initial, qty_remaining, received_at)
+         VALUES (?1, 'B-1', ?2, 2000, 3, 3, ?3);",
+    )
+    .bind(med_id)
+    .bind(&exp_1)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let b2_id = sqlx::query(
+        "INSERT INTO medicine_batches (medicine_id, batch_number, expiry_date, buy_price, qty_initial, qty_remaining, received_at)
+         VALUES (?1, 'B-2', ?2, 2000, 10, 10, ?3);",
+    )
+    .bind(med_id)
+    .bind(&exp_2)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let visit_id = sqlx::query(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+         VALUES (?1, 'A-099', ?2, 'EXAMINED', 'Radang tenggorokan', ?3, ?4, ?4);",
+    )
+    .bind(&today)
+    .bind(patient_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let rx_id = sqlx::query(
+        "INSERT INTO prescriptions (visit_id, status, created_by, created_at)
+         VALUES (?1, 'PENDING', ?2, ?3);",
+    )
+    .bind(visit_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    sqlx::query(
+        "INSERT INTO prescription_items (prescription_id, medicine_id, qty, dosage_instruction, unit_price_snapshot)
+         VALUES (?1, ?2, 5, '3x1 sesudah makan', 4000);",
+    )
+    .bind(rx_id)
+    .bind(med_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let invoice_id = sqlx::query(
+        "INSERT INTO invoices (
+            invoice_number, visit_id, subtotal, discount_amount, total_amount,
+            paid_amount, change_amount, status, created_at
+        ) VALUES ('INV-RET-001', ?1, 20000, 0, 20000, 0, 0, 'UNPAID', ?2);",
+    )
+    .bind(visit_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    sqlx::query(
+        "INSERT INTO invoice_items (invoice_id, item_type, item_ref_id, item_name, qty, unit_price, line_total)
+         VALUES (?1, 'MEDICINE', ?2, 'Amoxicillin Rahasia 500mg', 5, 4000, 20000);",
+    )
+    .bind(invoice_id)
+    .bind(med_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 2. Cycle 1: Dispense FEFO (B-1: 3 -> 0, B-2: 10 -> 8)
+    let disp1 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp1.status(), StatusCode::SEE_OTHER);
+
+    let b1_after_disp1: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let b2_after_disp1: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b1_after_disp1, 0);
+    assert_eq!(b2_after_disp1, 8);
+
+    // 3. Pay invoice -> PAID
+    let pay1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=CASH&paid_amount=20000"),
+    )
+    .await;
+    assert_eq!(pay1.status(), StatusCode::SEE_OTHER);
+
+    // Paid detail page shows return_stock checkbox because prescription is DISPENSED
+    let paid_page = get_page(&app, &format!("/billing/{visit_id}"), &admin_cookie).await;
+    assert_eq!(paid_page.status(), StatusCode::OK);
+    let paid_html = read_body(paid_page).await;
+    assert!(
+        paid_html.contains("name=\"return_stock\""),
+        "paid visit with dispensed rx must show return_stock checkbox"
+    );
+
+    // 4. Void WITH return_stock=1 -> 303 ?msg=voided_returned
+    let void1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&return_stock=1&reason=Pasien+batal+tebus+obat"),
+    )
+    .await;
+    assert_eq!(void1.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        void1.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        format!("/billing/{visit_id}?msg=voided_returned")
+    );
+
+    let flash_page = get_page(
+        &app,
+        &format!("/billing/{visit_id}?msg=voided_returned"),
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(flash_page.status(), StatusCode::OK);
+    let flash_html = read_body(flash_page).await;
+    assert!(flash_html.contains(
+        "Pembayaran dibatalkan dan stok obat dikembalikan ke batch asal. Pasien kembali ke antrean Farmasi."
+    ));
+
+    // Verify DB states after Cycle 1 void+return
+    let inv_status: String = sqlx::query_scalar("SELECT status FROM invoices WHERE id = ?1;")
+        .bind(invoice_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(inv_status, "VOID");
+
+    let visit_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(visit_status, "EXAMINED");
+
+    let (rx_status, dispensed_by, dispensed_at): (String, Option<i64>, Option<String>) =
+        sqlx::query_as(
+            "SELECT status, dispensed_by, dispensed_at FROM prescriptions WHERE id = ?1;",
+        )
+        .bind(rx_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rx_status, "PENDING");
+    assert!(dispensed_by.is_none());
+    assert!(dispensed_at.is_none());
+
+    let b1_after_void1: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let b2_after_void1: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b1_after_void1, 3);
+    assert_eq!(b2_after_void1, 10);
+
+    let return_movements: Vec<(i64, String, i64, String)> = sqlx::query_as(
+        "SELECT batch_id, movement_type, qty_delta, reason
+         FROM stock_movements
+         WHERE reference_type = 'invoice_void_return' AND reference_id = ?1
+         ORDER BY id ASC;",
+    )
+    .bind(rx_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(return_movements.len(), 2);
+    assert_eq!(return_movements[0].0, b1_id);
+    assert_eq!(return_movements[0].1, "ADJUSTMENT_IN");
+    assert_eq!(return_movements[0].2, 3);
+    assert!(return_movements[0]
+        .3
+        .contains("Retur obat pembatalan pembayaran (VOID): Pasien batal tebus obat"));
+    assert_eq!(return_movements[1].0, b2_id);
+    assert_eq!(return_movements[1].1, "ADJUSTMENT_IN");
+    assert_eq!(return_movements[1].2, 2);
+
+    // Audit log must record stock_returned=true & batches_restored=2 WITHOUT any PHI or free-text reason
+    let audit_summary: String = sqlx::query_scalar(
+        "SELECT summary FROM audit_logs WHERE action = 'INVOICE_VOID' AND entity_id = ?1 ORDER BY id DESC LIMIT 1;",
+    )
+    .bind(invoice_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(audit_summary.contains("stock_returned=true"));
+    assert!(audit_summary.contains("batches_restored=2"));
+    assert!(!audit_summary.contains("Pasien Retur Rahasia"));
+    assert!(!audit_summary.contains("RM-000099"));
+    assert!(!audit_summary.contains("Amoxicillin"));
+    assert!(!audit_summary.contains("Pasien batal tebus obat"));
+
+    // 5. Cycle 2: Re-dispense (B-1: 0, B-2: 8) -> Re-pay -> Re-void with return_stock=1 (anti-double-return!)
+    let disp2 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp2.status(), StatusCode::SEE_OTHER);
+
+    let b1_after_disp2: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let b2_after_disp2: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b1_after_disp2, 0);
+    assert_eq!(b2_after_disp2, 8);
+
+    let pay2 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=QRIS&paid_amount=20000"),
+    )
+    .await;
+    assert_eq!(pay2.status(), StatusCode::SEE_OTHER);
+
+    let void2 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&return_stock=1&reason=Retur+siklus+kedua"),
+    )
+    .await;
+    assert_eq!(void2.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        void2.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        format!("/billing/{visit_id}?msg=voided_returned")
+    );
+
+    // Anti-double-return: B-1 must be EXACTLY 3 and B-2 EXACTLY 10 (NOT 6 and 12!)
+    let b1_after_void2: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let b2_after_void2: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b1_after_void2, 3, "B-1 must not be double-returned");
+    assert_eq!(b2_after_void2, 10, "B-2 must not be double-returned");
+
+    let total_return_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM stock_movements WHERE reference_type = 'invoice_void_return' AND reference_id = ?1;",
+    )
+    .bind(rx_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(total_return_rows, 4);
+
+    // 6. Safety check: service-only visit (no dispensed rx) ignores return_stock=1 and reopens as DISPENSED
+    let (svc_visit_id, _) = seed_dispensed_visit_with_invoice(
+        &pool,
+        admin_id,
+        "A-098",
+        "Pasien Jasa Saja",
+        "RM-000098",
+        "DISPENSED",
+    )
+    .await;
+    let pay_svc = post_form(
+        &app,
+        &format!("/billing/{svc_visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=CASH&paid_amount=65000"),
+    )
+    .await;
+    assert_eq!(pay_svc.status(), StatusCode::SEE_OTHER);
+
+    let svc_page = get_page(&app, &format!("/billing/{svc_visit_id}"), &admin_cookie).await;
+    let svc_html = read_body(svc_page).await;
+    assert!(
+        !svc_html.contains("name=\"return_stock\""),
+        "service-only visit must not show return_stock checkbox"
+    );
+
+    let void_svc = post_form(
+        &app,
+        &format!("/billing/{svc_visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&return_stock=1&reason=Koreksi+jasa"),
+    )
+    .await;
+    assert_eq!(void_svc.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        void_svc.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        format!("/billing/{svc_visit_id}?msg=voided")
+    );
+    let svc_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(svc_visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(svc_status, "DISPENSED");
+}
+
+#[tokio::test]
+async fn cancel_visit_after_void_return_and_redispense_does_not_double_return_stock() {
+    let (app, pool, admin_id) = setup().await;
+    let (admin_cookie, admin_csrf) = login(&app, "admin").await;
+    let (asisten_cookie, asisten_csrf) = login(&app, "asisten").await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+
+    let now = now_wib();
+    let today = today_wib();
+    let exp_1 = apps_adm_medic::domain::today_wib_plus_days(60);
+    let exp_2 = apps_adm_medic::domain::today_wib_plus_days(180);
+
+    let patient_id = sqlx::query(
+        "INSERT INTO patients (rm_number, full_name, birth_date, gender, created_at, updated_at)
+         VALUES ('RM-000110', 'Pasien Cancel Watermark', '1992-05-12', 'P', ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let med_id = sqlx::query(
+        "INSERT INTO medicines (code, name, unit, sell_price, min_stock, is_active, created_at, updated_at)
+         VALUES ('OB-WM-1', 'Cefadroxil 500mg', 'kapsul', 5000, 5, 1, ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let b1_id = sqlx::query(
+        "INSERT INTO medicine_batches (medicine_id, batch_number, expiry_date, buy_price, qty_initial, qty_remaining, received_at)
+         VALUES (?1, 'WM-B1', ?2, 2500, 3, 3, ?3);",
+    )
+    .bind(med_id)
+    .bind(&exp_1)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let b2_id = sqlx::query(
+        "INSERT INTO medicine_batches (medicine_id, batch_number, expiry_date, buy_price, qty_initial, qty_remaining, received_at)
+         VALUES (?1, 'WM-B2', ?2, 2500, 10, 10, ?3);",
+    )
+    .bind(med_id)
+    .bind(&exp_2)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let visit_id = sqlx::query(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+         VALUES (?1, 'A-110', ?2, 'EXAMINED', 'Infeksi', ?3, ?4, ?4);",
+    )
+    .bind(&today)
+    .bind(patient_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let rx_id = sqlx::query(
+        "INSERT INTO prescriptions (visit_id, status, created_by, created_at)
+         VALUES (?1, 'PENDING', ?2, ?3);",
+    )
+    .bind(visit_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    sqlx::query(
+        "INSERT INTO prescription_items (prescription_id, medicine_id, qty, dosage_instruction, unit_price_snapshot)
+         VALUES (?1, ?2, 5, '2x1 sesudah makan', 5000);",
+    )
+    .bind(rx_id)
+    .bind(med_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let invoice_id = sqlx::query(
+        "INSERT INTO invoices (
+            invoice_number, visit_id, subtotal, discount_amount, total_amount,
+            paid_amount, change_amount, status, created_at
+        ) VALUES ('INV-WM-001', ?1, 25000, 0, 25000, 0, 0, 'UNPAID', ?2);",
+    )
+    .bind(visit_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    sqlx::query(
+        "INSERT INTO invoice_items (invoice_id, item_type, item_ref_id, item_name, qty, unit_price, line_total)
+         VALUES (?1, 'MEDICINE', ?2, 'Cefadroxil 500mg', 5, 5000, 25000);",
+    )
+    .bind(invoice_id)
+    .bind(med_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. Dispense -> B1=0, B2=8
+    let disp1 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp1.status(), StatusCode::SEE_OTHER);
+
+    // 2. Pay -> PAID
+    let pay1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=CASH&paid_amount=25000"),
+    )
+    .await;
+    assert_eq!(pay1.status(), StatusCode::SEE_OTHER);
+
+    // 3. Void with return_stock=1 -> B1=3, B2=10
+    let void1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&return_stock=1&reason=Koreksi+penyerahan"),
+    )
+    .await;
+    assert_eq!(void1.status(), StatusCode::SEE_OTHER);
+
+    // 4. Re-dispense -> B1=0, B2=8
+    let disp2 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp2.status(), StatusCode::SEE_OTHER);
+
+    // 5. Cancel Visit -> must restore ONLY Cycle 2 (B1=3, B2=10; NOT 6 and 12!)
+    let cancel_resp = post_form(
+        &app,
+        &format!("/visits/{visit_id}/cancel"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&reason=Pasien+membatalkan+kunjungan"),
+    )
+    .await;
+    assert_eq!(cancel_resp.status(), StatusCode::SEE_OTHER);
+
+    let b1_final: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let b2_final: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(b2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b1_final, 3, "B-1 must return to exact initial qty 3");
+    assert_eq!(b2_final, 10, "B-2 must return to exact initial qty 10");
+
+    let visit_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let rx_status: String = sqlx::query_scalar("SELECT status FROM prescriptions WHERE id = ?1;")
+        .bind(rx_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(visit_status, "CANCELLED");
+    assert_eq!(rx_status, "CANCELLED");
+}
+
+#[tokio::test]
+async fn emr_revision_after_void_with_return_stock_reopens_invoice_and_completes_redispense_and_repay(
+) {
+    let (app, pool, admin_id) = setup().await;
+    let (admin_cookie, admin_csrf) = login(&app, "admin").await;
+    let (doc_cookie, doc_csrf) = login(&app, "dokter").await;
+    let (asisten_cookie, asisten_csrf) = login(&app, "asisten").await;
+    let (resep_cookie, resep_csrf) = login(&app, "resep").await;
+
+    let now = now_wib();
+    let today = today_wib();
+    let exp_future = apps_adm_medic::domain::today_wib_plus_days(180);
+
+    let patient_id = sqlx::query(
+        "INSERT INTO patients (rm_number, full_name, birth_date, gender, created_at, updated_at)
+         VALUES ('RM-000111', 'Pasien Revisi Pasca Void', '1990-08-20', 'L', ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let tariff_consult_id = sqlx::query(
+        "INSERT INTO service_tariffs (code, name, price, is_active) VALUES ('TRF-RV-1', 'Konsultasi Dokter', 50000, 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let tariff_action_id = sqlx::query(
+        "INSERT INTO service_tariffs (code, name, price, is_active) VALUES ('TRF-RV-2', 'Nebulizer', 30000, 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let med_id = sqlx::query(
+        "INSERT INTO medicines (code, name, unit, sell_price, min_stock, is_active, created_at, updated_at)
+         VALUES ('OB-RV-1', 'Paracetamol 500mg', 'tablet', 4000, 5, 1, ?1, ?1);",
+    )
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let batch_id = sqlx::query(
+        "INSERT INTO medicine_batches (medicine_id, batch_number, expiry_date, buy_price, qty_initial, qty_remaining, received_at)
+         VALUES (?1, 'RV-B1', ?2, 2000, 20, 20, ?3);",
+    )
+    .bind(med_id)
+    .bind(&exp_future)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let visit_id = sqlx::query(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, chief_complaint, created_by, created_at, updated_at)
+         VALUES (?1, 'A-111', ?2, 'VITALS_DONE', 'Demam dan sesak', ?3, ?4, ?4);",
+    )
+    .bind(&today)
+    .bind(patient_id)
+    .bind(admin_id)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    // 1. Initial EMR + Rx (Consult 50_000 + 5x4_000 = 70_000)
+    let emr1 = post_form(
+        &app,
+        &format!("/emr/{visit_id}"),
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&subjective=Demam&objective=Stabil&assessment=ISPA&plan=Obat&service_tariff_id={tariff_consult_id}&medicine_id={med_id}&rx_qty=5&rx_dosage=3x1"
+        ),
+    )
+    .await;
+    assert_eq!(emr1.status(), StatusCode::SEE_OTHER);
+
+    // 2. Dispense -> batch 20 -> 15
+    let disp1 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp1.status(), StatusCode::SEE_OTHER);
+
+    // 3. Pay with discount 5_000 -> total 65_000, PAID
+    let pay1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=5000&payment_method=CASH&paid_amount=65000"),
+    )
+    .await;
+    assert_eq!(pay1.status(), StatusCode::SEE_OTHER);
+
+    // 4. Void with return_stock=1 -> invoice=VOID, visit=EXAMINED, batch=20
+    let void1 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/void"),
+        &admin_cookie,
+        format!("_csrf={admin_csrf}&return_stock=1&reason=Revisi+tindakan+dan+resep"),
+    )
+    .await;
+    assert_eq!(void1.status(), StatusCode::SEE_OTHER);
+
+    // 5. Doctor revises EMR + Rx (Consult 50_000 + Nebulizer 30_000 + 3x4_000 = 92_000)
+    let emr2 = post_form(
+        &app,
+        &format!("/emr/{visit_id}"),
+        &doc_cookie,
+        format!(
+            "_csrf={doc_csrf}&subjective=Demam+dan+sesak&objective=Wheezing&assessment=ISPA+ringan&plan=Nebulizer+dan+obat&service_tariff_id={tariff_consult_id}&service_tariff_id={tariff_action_id}&medicine_id={med_id}&rx_qty=3&rx_dosage=3x1"
+        ),
+    )
+    .await;
+    assert_eq!(emr2.status(), StatusCode::SEE_OTHER);
+
+    let (inv_status, inv_subtotal, inv_discount, inv_total): (String, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT status, subtotal, discount_amount, total_amount FROM invoices WHERE visit_id = ?1;",
+        )
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(inv_status, "UNPAID");
+    assert_eq!(inv_subtotal, 92_000);
+    assert_eq!(inv_discount, 0);
+    assert_eq!(inv_total, 92_000);
+
+    let max_rev: i64 =
+        sqlx::query_scalar("SELECT MAX(revision_no) FROM medical_records WHERE visit_id = ?1;")
+            .bind(visit_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(max_rev, 2);
+
+    // 6. Re-dispense revised qty (3) -> batch 20 -> 17
+    let disp2 = post_form(
+        &app,
+        &format!("/pharmacy/dispense/{visit_id}"),
+        &asisten_cookie,
+        format!("_csrf={asisten_csrf}"),
+    )
+    .await;
+    assert_eq!(disp2.status(), StatusCode::SEE_OTHER);
+
+    let batch_after_disp2: i64 =
+        sqlx::query_scalar("SELECT qty_remaining FROM medicine_batches WHERE id = ?1;")
+            .bind(batch_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(batch_after_disp2, 17);
+
+    // 7. Re-pay -> 303 SEE_OTHER, final invoice PAID with exact total 92_000 & change 8_000
+    let pay2 = post_form(
+        &app,
+        &format!("/billing/{visit_id}/pay"),
+        &resep_cookie,
+        format!("_csrf={resep_csrf}&discount_amount=0&payment_method=CASH&paid_amount=100000"),
+    )
+    .await;
+    assert_eq!(pay2.status(), StatusCode::SEE_OTHER);
+
+    let (final_inv_status, final_total, final_change): (String, i64, i64) = sqlx::query_as(
+        "SELECT status, total_amount, change_amount FROM invoices WHERE visit_id = ?1;",
+    )
+    .bind(visit_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(final_inv_status, "PAID");
+    assert_eq!(final_total, 92_000);
+    assert_eq!(final_change, 8_000);
+
+    let final_visit_status: String = sqlx::query_scalar("SELECT status FROM visits WHERE id = ?1;")
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(final_visit_status, "PAID");
+}

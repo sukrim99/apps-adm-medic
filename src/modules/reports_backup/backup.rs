@@ -21,9 +21,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use tokio::io::AsyncWriteExt;
 
-use crate::domain::{format_date_short_id, format_time_wib, today_wib, Role, UserId};
+use crate::domain::{
+    format_date_short_id, format_offset_suffix, format_time_wib, timezone_offset_hours, today_wib,
+    Role, UserId,
+};
 use crate::error::AppError;
 use crate::modules::core_auth::audit::record_audit;
+use crate::modules::core_auth::repo::delete_expired_sessions;
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::csrf::verify_csrf;
 use crate::web::template::HtmlTemplate;
@@ -31,8 +35,9 @@ use crate::web::{load_clinic_name, parse_form_pairs, AppState, FlashMessage, She
 
 const DEFAULT_RETAIN_COUNT: usize = 30;
 const DAILY_CHECK_INTERVAL_SECS: u64 = 3600;
-const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_UPLOAD_BYTES: u64 = 250 * 1024 * 1024;
 const MAX_UPLOAD_BODY_BYTES: usize = MAX_UPLOAD_BYTES as usize + 64 * 1024;
+const MAX_UPLOAD_SIZE_ERROR: &str = "Ukuran file cadangan melebihi batas maksimal 250 MB.";
 const MAX_CSRF_FIELD_BYTES: usize = 512;
 const SQLITE_MAGIC_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
@@ -60,6 +65,7 @@ struct BackupPageTemplate {
     shell: ShellContext,
     flash_message: Option<FlashMessage>,
     backup_dir_display: String,
+    secondary_backup_dir_display: Option<String>,
     pending_restore_file: Option<String>,
     files: Vec<BackupFileItem>,
 }
@@ -328,7 +334,8 @@ async fn stage_verified_backup_file(
         .await
         .map_err(|e| AppError::Internal(format!("Gagal membuat folder backup: {e}")))?;
 
-    let ts = (Utc::now() + ChronoDuration::hours(7)).format("%Y%m%d-%H%M%S");
+    let offset = timezone_offset_hours();
+    let ts = (Utc::now() + ChronoDuration::hours(i64::from(offset))).format("%Y%m%d-%H%M%S");
     let unique_nonce = next_unique_nonce();
     let pre_restore_tmp = params
         .backup_dir
@@ -633,25 +640,174 @@ pub fn prune_old_backups(backup_dir: &Path, retain_count: usize) -> Result<usize
     Ok(delete_count)
 }
 
-pub fn spawn_daily_backup_task(pool: SqlitePool, backup_dir: PathBuf) {
-    tokio::spawn(async move {
-        loop {
-            let today_compact = today_wib().replace('-', "");
-            let target = backup_dir.join(format!("clinic-{today_compact}.db"));
-            match tokio::fs::try_exists(&target).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    if let Err(err) = run_backup_now(&pool, &backup_dir, None).await {
-                        tracing::error!(error = %err, "auto-backup harian gagal dijalankan");
-                    }
-                }
-                Err(err) => {
-                    tracing::error!(error = %err, "gagal memeriksa keberadaan file backup harian");
+pub async fn mirror_backup_to_secondary(
+    source_file: &Path,
+    secondary_dir: &Path,
+    retain_count: usize,
+) -> Result<PathBuf, AppError> {
+    if secondary_dir.as_os_str().is_empty() {
+        return Err(AppError::Validation(
+            "Lokasi folder cadangan sekunder tidak valid.".to_string(),
+        ));
+    }
+
+    let filename = source_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| is_valid_backup_filename(n))
+        .ok_or_else(|| {
+            AppError::Validation("Nama file cadangan sumber tidak valid.".to_string())
+        })?;
+
+    tokio::fs::create_dir_all(secondary_dir)
+        .await
+        .map_err(|e| {
+            AppError::Internal(format!("Gagal menyiapkan folder cadangan sekunder: {e}"))
+        })?;
+
+    if let (Ok(src_canon), Ok(sec_canon)) = (
+        tokio::fs::canonicalize(source_file).await,
+        tokio::fs::canonicalize(secondary_dir).await,
+    ) {
+        if src_canon.parent() == Some(sec_canon.as_path()) {
+            return Ok(secondary_dir.join(filename));
+        }
+    }
+
+    let unique_nonce = next_unique_nonce();
+    let tmp_path = secondary_dir.join(format!(".{filename}.{unique_nonce}.tmp"));
+    let final_path = secondary_dir.join(filename);
+    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
+
+    if let Err(err) = tokio::fs::copy(source_file, &tmp_path).await {
+        remove_file_warn(&tmp_path, "gagal membersihkan file mirror backup sementara").await;
+        tmp_guard.disarm();
+        return Err(AppError::Internal(format!(
+            "Gagal menyalin file cadangan ke folder sekunder: {err}"
+        )));
+    }
+
+    if let Err(err) = sync_and_rename_file(&tmp_path, &final_path).await {
+        remove_file_warn(
+            &tmp_path,
+            "gagal membersihkan file mirror backup sementara setelah rename gagal",
+        )
+        .await;
+        tmp_guard.disarm();
+        return Err(err);
+    }
+    tmp_guard.disarm();
+
+    let dir_for_prune = secondary_dir.to_path_buf();
+    match tokio::task::spawn_blocking(move || prune_old_backups(&dir_for_prune, retain_count)).await
+    {
+        Ok(Ok(pruned)) => {
+            if pruned > 0 {
+                tracing::info!(
+                    pruned_count = pruned,
+                    "backup lama di folder cadangan sekunder dibersihkan"
+                );
+            }
+        }
+        Ok(Err(prune_err)) => {
+            tracing::warn!(
+                error = %prune_err,
+                "gagal membersihkan backup lama di folder cadangan sekunder"
+            );
+        }
+        Err(join_err) => {
+            tracing::warn!(
+                error = %join_err,
+                "task pembersihan backup di folder cadangan sekunder gagal"
+            );
+        }
+    }
+
+    Ok(final_path)
+}
+
+async fn mirror_backup_non_fatal(
+    source_file: &Path,
+    secondary_backup_dir: Option<&Path>,
+    retain_count: usize,
+) -> bool {
+    let Some(secondary_dir) = secondary_backup_dir else {
+        return true;
+    };
+    match mirror_backup_to_secondary(source_file, secondary_dir, retain_count).await {
+        Ok(_) => {
+            tracing::info!("salinan cadangan berhasil disalin ke folder cadangan sekunder");
+            true
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "gagal menyalin cadangan ke folder cadangan sekunder; cadangan lokal utama tetap tersimpan"
+            );
+            false
+        }
+    }
+}
+
+async fn ensure_daily_backup(
+    pool: &SqlitePool,
+    backup_dir: &Path,
+    secondary_backup_dir: Option<&Path>,
+) {
+    let today_compact = today_wib().replace('-', "");
+    let filename = format!("clinic-{today_compact}.db");
+    let target = backup_dir.join(&filename);
+    match tokio::fs::try_exists(&target).await {
+        Ok(true) => {
+            if let Some(sec_dir) = secondary_backup_dir {
+                let sec_target = sec_dir.join(&filename);
+                if !matches!(tokio::fs::try_exists(&sec_target).await, Ok(true)) {
+                    mirror_backup_non_fatal(&target, Some(sec_dir), DEFAULT_RETAIN_COUNT).await;
                 }
             }
+        }
+        Ok(false) => match run_backup_now(pool, backup_dir, None).await {
+            Ok(created_name) => {
+                let created_path = backup_dir.join(created_name);
+                mirror_backup_non_fatal(&created_path, secondary_backup_dir, DEFAULT_RETAIN_COUNT)
+                    .await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "auto-backup harian gagal dijalankan");
+            }
+        },
+        Err(err) => {
+            tracing::error!(error = %err, "gagal memeriksa keberadaan file backup harian");
+        }
+    }
+}
+
+async fn run_daily_maintenance_once(
+    pool: &SqlitePool,
+    backup_dir: &Path,
+    secondary_backup_dir: Option<&Path>,
+) {
+    if let Err(err) = delete_expired_sessions(pool).await {
+        tracing::error!(error = %err, "gagal membersihkan sesi kedaluwarsa");
+    }
+    ensure_daily_backup(pool, backup_dir, secondary_backup_dir).await;
+}
+
+pub fn spawn_daily_maintenance_task(
+    pool: SqlitePool,
+    backup_dir: PathBuf,
+    secondary_backup_dir: Option<PathBuf>,
+) {
+    tokio::spawn(async move {
+        loop {
+            run_daily_maintenance_once(&pool, &backup_dir, secondary_backup_dir.as_deref()).await;
             tokio::time::sleep(Duration::from_secs(DAILY_CHECK_INTERVAL_SECS)).await;
         }
     });
+}
+
+pub fn spawn_daily_backup_task(pool: SqlitePool, backup_dir: PathBuf) {
+    spawn_daily_maintenance_task(pool, backup_dir, None);
 }
 
 fn list_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileItem>, AppError> {
@@ -665,6 +821,8 @@ fn list_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileItem>, AppError>
         }
     };
 
+    let offset = timezone_offset_hours();
+    let offset_suffix = format_offset_suffix(offset);
     let mut items = Vec::new();
     for entry in entries {
         let entry = entry
@@ -688,8 +846,8 @@ fn list_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileItem>, AppError>
         let modified_display = metadata
             .modified()
             .map(|st| {
-                let dt = DateTime::<Utc>::from(st) + ChronoDuration::hours(7);
-                let iso = dt.format("%Y-%m-%dT%H:%M:%S+07:00").to_string();
+                let dt = DateTime::<Utc>::from(st) + ChronoDuration::hours(i64::from(offset));
+                let iso = format!("{}{}", dt.format("%Y-%m-%dT%H:%M:%S"), offset_suffix);
                 format!("{} {}", format_date_short_id(&iso), format_time_wib(&iso))
             })
             .unwrap_or_else(|_| "-".to_string());
@@ -715,6 +873,11 @@ async fn backup_page(
     let clinic_name = load_clinic_name(&state.pool).await?;
     let shell = ShellContext::from_user(clinic_name, &auth, "backup");
     let backup_dir_display = state.config.backup_dir.display().to_string();
+    let secondary_backup_dir_display = state
+        .config
+        .secondary_backup_dir
+        .as_ref()
+        .map(|p| p.display().to_string());
 
     let dir_for_list = state.config.backup_dir.clone();
     let db_path_for_pending = state.config.database_path.clone();
@@ -730,6 +893,10 @@ async fn backup_page(
         Some("created") => Some(FlashMessage {
             kind: "success",
             text: "Cadangan data berhasil dibuat dan disimpan.".to_string(),
+        }),
+        Some("created_mirror_warn") => Some(FlashMessage {
+            kind: "warning",
+            text: "Cadangan lokal berhasil disimpan, tetapi salinan ke folder cadangan sekunder gagal. Periksa apakah flashdisk/drive terpasang.".to_string(),
         }),
         Some("restore_staged") => Some(FlashMessage {
             kind: "success",
@@ -750,6 +917,7 @@ async fn backup_page(
         shell,
         flash_message,
         backup_dir_display,
+        secondary_backup_dir_display,
         pending_restore_file,
         files,
     })
@@ -770,9 +938,21 @@ async fn backup_now_handler(
         .map(|(_, v)| v);
     verify_csrf(&auth, &headers, form_csrf.as_deref())?;
 
-    let _filename =
+    let filename =
         run_backup_now(&state.pool, &state.config.backup_dir, Some(auth.user_id)).await?;
-    Ok(Redirect::to("/admin/backup?msg=created").into_response())
+    let source_file = state.config.backup_dir.join(&filename);
+    let mirrored_ok = mirror_backup_non_fatal(
+        &source_file,
+        state.config.secondary_backup_dir.as_deref(),
+        DEFAULT_RETAIN_COUNT,
+    )
+    .await;
+    let redirect_url = if mirrored_ok {
+        "/admin/backup?msg=created"
+    } else {
+        "/admin/backup?msg=created_mirror_warn"
+    };
+    Ok(Redirect::to(redirect_url).into_response())
 }
 
 async fn restore_stage_handler(
@@ -821,11 +1001,16 @@ async fn restore_cancel_handler(
     Ok(Redirect::to("/admin/backup?msg=restore_cancelled").into_response())
 }
 
+pub fn validate_upload_size(total_bytes: u64) -> Result<(), AppError> {
+    if total_bytes > MAX_UPLOAD_BYTES {
+        return Err(AppError::Validation(MAX_UPLOAD_SIZE_ERROR.to_string()));
+    }
+    Ok(())
+}
+
 fn map_multipart_error(err: MultipartError) -> AppError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return AppError::Validation(
-            "Ukuran file cadangan melebihi batas maksimal 50 MB.".to_string(),
-        );
+        return AppError::Validation(MAX_UPLOAD_SIZE_ERROR.to_string());
     }
     tracing::warn!(status = %err.status(), "gagal membaca data unggahan multipart backup");
     AppError::Validation(
@@ -889,11 +1074,9 @@ async fn stream_backup_file_to_temp(
             continue;
         }
         total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-        if total_bytes > MAX_UPLOAD_BYTES {
+        if let Err(err) = validate_upload_size(total_bytes) {
             drop(file);
-            return Err(AppError::Validation(
-                "Ukuran file cadangan melebihi batas maksimal 50 MB.".to_string(),
-            ));
+            return Err(err);
         }
 
         if !header_verified {
@@ -1259,5 +1442,13 @@ mod tests {
 
         std::fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn upload_limit_constants_and_error_match_250_mb() {
+        assert_eq!(MAX_UPLOAD_BYTES, 250 * 1024 * 1024);
+        assert_eq!(MAX_UPLOAD_BODY_BYTES, (250 * 1024 * 1024) + 64 * 1024);
+        assert!(MAX_UPLOAD_SIZE_ERROR.contains("250 MB"));
+        assert!(!MAX_UPLOAD_SIZE_ERROR.contains(" 50 MB"));
     }
 }

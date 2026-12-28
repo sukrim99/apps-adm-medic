@@ -58,7 +58,7 @@
 
 <section class="table-card">
   <div class="table-card-head">
-    <h2 class="card-title-sm">Pembayaran Lunas Hari Ini</h2>
+    <h2 class="card-title-sm">Riwayat Transaksi Selesai</h2>
     <span class="label-sm">{{ paid_today.len() }} transaksi</span>
   </div>
   {% if paid_today.is_empty() %}
@@ -83,12 +83,18 @@
         {% for p in paid_today %}
         <tr>
           <td><span class="batch-pill">{{ p.invoice_number }}</span></td>
-          <td><span class="cell-title">{{ p.patient_name }}</span></td>
+          <td>
+            <div class="cell-title">{{ p.patient_name }}</div>
+            <div class="cell-sub mono">{{ p.rm_number }}</div>
+          </td>
           <td><span class="badge badge-success">{{ p.method_label }}</span></td>
           <td class="mono text-muted">{{ p.paid_at }}</td>
           <td class="text-right mono"><strong>{{ p.total_label }}</strong></td>
           <td class="text-right">
-            <a class="btn btn-secondary" href="/billing/{{ p.visit_id }}/receipt">Cetak Struk</a>
+            <div class="quick-actions" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-secondary btn-sm" hx-get="/billing/invoices/{{ p.invoice_id }}/detail" hx-target="#tx-detail-content" data-open-dialog="#tx-detail-modal">Detail</button>
+              <a class="btn btn-secondary btn-sm" href="/billing/{{ p.visit_id }}/receipt">Cetak Struk</a>
+            </div>
           </td>
         </tr>
         {% endfor %}
@@ -97,4 +103,18 @@
   </div>
   {% endif %}
 </section>
+
+<dialog id="tx-detail-modal" class="modal" aria-labelledby="tx-modal-title">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="tx-modal-title" class="card-title">Detail Transaksi</h2>
+      <button type="button" class="btn btn-secondary btn-icon" data-close-dialog aria-label="Tutup detail transaksi">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="tx-detail-content" class="modal-body" aria-live="polite">
+      <p class="text-muted m-0">Memuat rincian transaksi...</p>
+    </div>
+  </div>
+</dialog>
 {% endblock %}

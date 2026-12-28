@@ -4,7 +4,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">{{ full_name }} <span class="badge badge-brand mono">{{ rm_number }}</span></h1>
-    <p class="page-subtitle">{{ gender_label }} &bull; Lahir {{ birth_date_display }}</p>
+    <p class="page-subtitle">{{ gender_label }} &bull; Umur {{ age_display }}</p>
   </div>
   <a class="btn btn-secondary" href="/patients">Kembali ke Daftar Pasien</a>
 </div>
@@ -109,8 +109,8 @@
         <input id="full_name" name="full_name" type="text" required value="{{ full_name }}"{% if !can_edit %} disabled{% endif %}>
       </div>
       <div class="form-group">
-        <label for="birth_date">Tanggal Lahir *</label>
-        <input id="birth_date" name="birth_date" type="date" required value="{{ birth_date }}"{% if !can_edit %} disabled{% endif %}>
+        <label for="age_years">Umur (Tahun) *</label>
+        <input id="age_years" name="age_years" type="number" min="0" max="150" class="mono" required value="{{ age_years }}"{% if !can_edit %} disabled{% endif %}>
       </div>
       <div class="form-group">
         <label for="gender">Jenis Kelamin *</label>
@@ -153,4 +153,28 @@
     {% endif %}
   </form>
 </section>
+
+{% if can_merge %}
+<section class="card" aria-label="Penggabungan RM Duplikat">
+  <details{% if merge_error.is_some() %} open{% endif %}>
+    <summary class="details-summary">Gabungkan RM Duplikat (Khusus Admin)</summary>
+    {% match merge_error %}
+    {% when Some with (msg) %}
+    <div id="merge-error-msg" class="alert alert-danger mt-2 mb-2" role="alert">{{ msg }}</div>
+    {% when None %}
+    {% endmatch %}
+    <p class="text-muted mt-3 mb-2">Seluruh kunjungan, catatan pemeriksaan dokter, resep, tagihan, surat medis, dan catatan alergi dari pasien <strong class="mono">{{ rm_number }}</strong> akan dipindahkan utuh ke Nomor RM tujuan, lalu data duplikat <strong class="mono">{{ rm_number }}</strong> akan dihapus.</p>
+    <form method="post" action="/patients/{{ patient_id }}/merge" class="form-stack mt-3" data-confirm="Gabungkan seluruh kunjungan dan rekam medis dari {{ rm_number }} ke Nomor RM tujuan? Nomor RM lama akan dihapus setelah data dipindahkan secara utuh.">
+      <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
+      <div class="form-group" style="max-width:360px;">
+        <label for="target_rm_number">Nomor RM Tujuan (yang Dipertahankan) *</label>
+        <input id="target_rm_number" name="target_rm_number" type="text" class="mono" required placeholder="Contoh: RM-000001"{% if merge_error.is_some() %} aria-invalid="true" aria-describedby="merge-error-msg"{% endif %}>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-danger">Gabungkan ke RM Tujuan</button>
+      </div>
+    </form>
+  </details>
+</section>
+{% endif %}
 {% endblock %}

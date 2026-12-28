@@ -1,57 +1,194 @@
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Memilih alamat IPv4 privat LAN non-loopback dari daftar antarmuka jaringan.
-/// Prioritas: `192.168.*` -> `10.*` -> `172.16.0.0/12`.
-pub fn pick_private_ipv4(interfaces: &[(String, IpAddr)]) -> Option<String> {
-    let mut best: Option<(u8, String)> = None;
+fn matches_numbered_prefix(token: &str, prefix: &str) -> bool {
+    token == prefix
+        || token
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
 
-    for (_name, addr) in interfaces {
-        let IpAddr::V4(ipv4) = addr else {
-            continue;
-        };
-
-        if ipv4.is_loopback() || ipv4.is_link_local() || ipv4.is_unspecified() {
-            continue;
+fn is_en_interface_token(token: &str) -> bool {
+    if token == "en" {
+        return true;
+    }
+    let Some(rest) = token.strip_prefix("en") else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => rest.chars().all(|ch| ch.is_ascii_digit()),
+        Some('o' | 'p' | 's') => chars.next().is_some_and(|ch| ch.is_ascii_digit()),
+        Some('x') => {
+            let tail = &rest[1..];
+            !tail.is_empty() && tail.chars().all(|ch| ch.is_ascii_hexdigit())
         }
+        _ => false,
+    }
+}
 
-        let octets = ipv4.octets();
-        let priority = match octets {
-            [192, 168, _, _] => 0,
-            [10, _, _, _] => 1,
-            [172, second, _, _] if (16..=31).contains(&second) => 2,
-            _ => continue,
+/// Mendeteksi nama antarmuka virtual atau non-LAN (WSL, Hyper-V, VM, Docker, VPN, dll.).
+pub fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    const VIRTUAL_SUBSTRINGS: &[&str] = &[
+        "vethernet",
+        "hyper-v",
+        "wsl",
+        "virtualbox",
+        "vbox",
+        "vmware",
+        "vmnet",
+        "docker",
+        "br-",
+        "veth",
+        "vpn",
+        "wireguard",
+        "tailscale",
+        "zerotier",
+        "hamachi",
+        "radmin",
+        "loopback",
+        "teredo",
+        "isatap",
+        "bluetooth",
+        "npcap",
+        "virtual",
+        "pseudo",
+        "wintun",
+        "tunnel",
+    ];
+
+    if VIRTUAL_SUBSTRINGS.iter().any(|kw| lower.contains(kw)) {
+        return true;
+    }
+
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .any(|token| {
+            matches_numbered_prefix(token, "wg")
+                || matches_numbered_prefix(token, "tap")
+                || matches_numbered_prefix(token, "tun")
+                || matches_numbered_prefix(token, "utun")
+        })
+}
+
+fn is_preferred_lan_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    const PREFERRED_SUBSTRINGS: &[&str] = &["wi-fi", "wifi", "wlan", "wireless", "ethernet"];
+    if PREFERRED_SUBSTRINGS.iter().any(|kw| lower.contains(kw)) {
+        return true;
+    }
+
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .any(|token| matches_numbered_prefix(token, "eth") || is_en_interface_token(token))
+}
+
+fn private_ipv4_range_rank(ipv4: Ipv4Addr) -> Option<u8> {
+    if ipv4.is_loopback() || ipv4.is_link_local() || ipv4.is_unspecified() {
+        return None;
+    }
+
+    match ipv4.octets() {
+        [192, 168, _, _] => Some(0),
+        [10, _, _, _] => Some(1),
+        [172, second, _, _] if (16..=31).contains(&second) => Some(2),
+        _ => None,
+    }
+}
+
+/// Mengembalikan seluruh kandidat IPv4 privat LAN terurut berdasarkan prioritas.
+///
+/// Prioritas:
+/// 1. Non-virtual sebelum virtual (adapter virtual disaring keluar bila minimal ada 1 adapter fisik).
+/// 2. Adapter Wi-Fi / Ethernet (`wi-fi`, `wifi`, `wlan`, `wireless`, `ethernet`, `eth`, `en`) sebelum nama lain.
+/// 3. Rentang `192.168.*` -> `10.*` -> `172.16-31.*`.
+pub fn list_private_ipv4_candidates(interfaces: &[(String, IpAddr)]) -> Vec<(String, String)> {
+    struct Candidate<'a> {
+        name: &'a str,
+        ipv4: Ipv4Addr,
+        is_virtual: bool,
+        is_preferred_lan: bool,
+        range_rank: u8,
+    }
+
+    let mut candidates = Vec::new();
+    for (name, addr) in interfaces {
+        let IpAddr::V4(ipv4) = *addr else {
+            continue;
+        };
+        let Some(range_rank) = private_ipv4_range_rank(ipv4) else {
+            continue;
         };
 
-        let should_replace = match &best {
-            None => true,
-            Some((best_priority, _)) => priority < *best_priority,
-        };
+        let is_virtual = is_virtual_interface_name(name);
+        let is_preferred_lan = !is_virtual && is_preferred_lan_interface_name(name);
+        candidates.push(Candidate {
+            name: name.as_str(),
+            ipv4,
+            is_virtual,
+            is_preferred_lan,
+            range_rank,
+        });
+    }
 
-        if should_replace {
-            let ip_str = ipv4.to_string();
-            if priority == 0 {
-                return Some(ip_str);
-            }
-            best = Some((priority, ip_str));
+    if candidates.iter().any(|c| !c.is_virtual) {
+        candidates.retain(|c| !c.is_virtual);
+    }
+
+    candidates.sort_by_key(|c| (c.is_virtual, !c.is_preferred_lan, c.range_rank));
+
+    let mut seen_ips = HashSet::new();
+    let mut result = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if seen_ips.insert(candidate.ipv4) {
+            result.push((candidate.name.to_string(), candidate.ipv4.to_string()));
         }
     }
 
-    best.map(|(_, ip)| ip)
+    result
+}
+
+/// Memilih alamat IPv4 privat LAN non-loopback dari daftar antarmuka jaringan.
+/// Prioritas: adapter fisik Wi-Fi/Ethernet lalu rentang `192.168.*` -> `10.*` -> `172.16.0.0/12`.
+pub fn pick_private_ipv4(interfaces: &[(String, IpAddr)]) -> Option<String> {
+    list_private_ipv4_candidates(interfaces)
+        .into_iter()
+        .next()
+        .map(|(_, ip)| ip)
+}
+
+/// Mendeteksi seluruh kandidat IPv4 LAN secara 100% offline tanpa melakukan koneksi ke internet.
+pub fn detect_lan_ipv4_candidates_offline() -> Vec<(String, String)> {
+    match local_ip_address::list_afinet_netifas() {
+        Ok(interfaces) => list_private_ipv4_candidates(&interfaces),
+        Err(err) => {
+            tracing::warn!(error = %err, "gagal membaca daftar antarmuka jaringan lokal");
+            Vec::new()
+        }
+    }
 }
 
 /// Mendeteksi IPv4 LAN secara 100% offline tanpa melakukan koneksi ke internet.
 pub fn detect_lan_ipv4_offline() -> Option<String> {
-    match local_ip_address::list_afinet_netifas() {
-        Ok(interfaces) => pick_private_ipv4(&interfaces),
-        Err(err) => {
-            tracing::warn!(error = %err, "gagal membaca daftar antarmuka jaringan lokal");
-            None
-        }
-    }
+    detect_lan_ipv4_candidates_offline()
+        .into_iter()
+        .next()
+        .map(|(_, ip)| ip)
 }
 
 fn is_truthy_env(value: Option<&str>) -> bool {
@@ -349,7 +486,210 @@ pub fn run_windows_tray(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv6Addr;
+
+    #[test]
+    fn is_virtual_interface_name_detects_virtual_and_preserves_physical() {
+        for virtual_name in [
+            "vEthernet (WSL)",
+            "vEthernet (Default Switch)",
+            "Hyper-V Virtual Ethernet Adapter",
+            "VirtualBox Host-Only Network",
+            "vboxnet0",
+            "VMware Network Adapter VMnet8",
+            "vmnet1",
+            "docker0",
+            "br-a1b2c3d4",
+            "veth9a8b7c",
+            "Radmin VPN",
+            "WireGuard Tunnel",
+            "wg0",
+            "wg-clinic",
+            "Tailscale",
+            "ZeroTier One [8056c2e21c000001]",
+            "Hamachi",
+            "OpenVPN TAP-Windows6",
+            "tap0",
+            "tun0",
+            "utun0",
+            "Wintun Userspace Tunnel",
+            "Loopback Pseudo-Interface 1",
+            "Teredo Tunneling Pseudo-Interface",
+            "isatap.{1234}",
+            "Bluetooth Network Connection",
+            "Npcap Loopback Adapter",
+            "Microsoft Wi-Fi Direct Virtual Adapter",
+        ] {
+            assert!(
+                is_virtual_interface_name(virtual_name),
+                "seharusnya dianggap virtual: {virtual_name}"
+            );
+        }
+
+        for physical_name in [
+            "Wi-Fi",
+            "Wi-Fi 2",
+            "WLAN",
+            "Ethernet",
+            "Ethernet 2",
+            "Local Area Connection",
+            "eth0",
+            "en0",
+            "enp3s0",
+            "Wi-Fi Klinik Tunas",
+        ] {
+            assert!(
+                !is_virtual_interface_name(physical_name),
+                "seharusnya dianggap fisik: {physical_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_private_ipv4_candidates_skips_windows_virtual_adapters() {
+        let interfaces = vec![
+            (
+                "vEthernet (WSL)".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 128, 1)),
+            ),
+            (
+                "VMware Network Adapter VMnet8".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 56, 1)),
+            ),
+            (
+                "Wi-Fi".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11)),
+            ),
+        ];
+
+        assert_eq!(
+            list_private_ipv4_candidates(&interfaces),
+            vec![("Wi-Fi".to_string(), "192.168.1.11".to_string())]
+        );
+        assert_eq!(
+            pick_private_ipv4(&interfaces),
+            Some("192.168.1.11".to_string())
+        );
+    }
+
+    #[test]
+    fn list_private_ipv4_candidates_orders_multi_adapter_and_deduplicates() {
+        let interfaces = vec![
+            (
+                "vEthernet (WSL)".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 128, 1)),
+            ),
+            (
+                "Enterprise LAN".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
+            ),
+            (
+                "Ethernet".to_string(),
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 15)),
+            ),
+            (
+                "Wi-Fi".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11)),
+            ),
+            (
+                "Wi-Fi".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11)),
+            ),
+            (
+                "Ethernet 2".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 12)),
+            ),
+            ("en0".to_string(), IpAddr::V4(Ipv4Addr::new(172, 16, 0, 9))),
+        ];
+
+        assert_eq!(
+            list_private_ipv4_candidates(&interfaces),
+            vec![
+                ("Wi-Fi".to_string(), "192.168.1.11".to_string()),
+                ("Ethernet 2".to_string(), "192.168.1.12".to_string()),
+                ("Ethernet".to_string(), "10.0.0.15".to_string()),
+                ("en0".to_string(), "172.16.0.9".to_string()),
+                ("Enterprise LAN".to_string(), "192.168.1.50".to_string()),
+            ]
+        );
+        assert_eq!(
+            pick_private_ipv4(&interfaces),
+            Some("192.168.1.11".to_string())
+        );
+
+        let duplicate_ip_prefers_physical_name = vec![
+            (
+                "Local Area Connection".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99)),
+            ),
+            (
+                "Ethernet".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99)),
+            ),
+        ];
+        assert_eq!(
+            list_private_ipv4_candidates(&duplicate_ip_prefers_physical_name),
+            vec![("Ethernet".to_string(), "192.168.1.99".to_string())]
+        );
+    }
+
+    #[test]
+    fn list_private_ipv4_candidates_falls_back_when_only_virtual_exist() {
+        let interfaces = vec![
+            (
+                "vEthernet (WSL)".to_string(),
+                IpAddr::V4(Ipv4Addr::new(172, 24, 0, 1)),
+            ),
+            (
+                "Tailscale".to_string(),
+                IpAddr::V4(Ipv4Addr::new(10, 10, 0, 5)),
+            ),
+            (
+                "VMware Network Adapter VMnet8".to_string(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 56, 1)),
+            ),
+        ];
+
+        assert_eq!(
+            list_private_ipv4_candidates(&interfaces),
+            vec![
+                (
+                    "VMware Network Adapter VMnet8".to_string(),
+                    "192.168.56.1".to_string(),
+                ),
+                ("Tailscale".to_string(), "10.10.0.5".to_string()),
+                ("vEthernet (WSL)".to_string(), "172.24.0.1".to_string()),
+            ]
+        );
+        assert_eq!(
+            pick_private_ipv4(&interfaces),
+            Some("192.168.56.1".to_string())
+        );
+    }
+
+    #[test]
+    fn list_private_ipv4_candidates_returns_empty_without_private_ipv4() {
+        let interfaces = vec![
+            ("lo".to_string(), IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            ("zero".to_string(), IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            (
+                "apipa".to_string(),
+                IpAddr::V4(Ipv4Addr::new(169, 254, 12, 34)),
+            ),
+            ("public".to_string(), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))),
+            (
+                "out_of_range_172".to_string(),
+                IpAddr::V4(Ipv4Addr::new(172, 32, 0, 1)),
+            ),
+            (
+                "ipv6".to_string(),
+                IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+            ),
+        ];
+
+        assert!(list_private_ipv4_candidates(&interfaces).is_empty());
+        assert_eq!(pick_private_ipv4(&interfaces), None);
+    }
 
     #[test]
     fn pick_private_ipv4_prefers_lan_ranges() {

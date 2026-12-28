@@ -1,5 +1,11 @@
 use apps_adm_medic::config::AppConfig;
 use apps_adm_medic::db::init_memory_pool;
+use apps_adm_medic::domain::{now_wib, now_wib_plus_hours, UserId};
+use apps_adm_medic::error::AppError;
+use apps_adm_medic::modules::core_auth::password;
+use apps_adm_medic::modules::core_auth::repo::{
+    create_session, delete_expired_sessions, find_valid_session_by_hash, reset_admin_password_cli,
+};
 use apps_adm_medic::web::auth::hash_token;
 use apps_adm_medic::web::{build_router, AppState};
 use axum::body::Body;
@@ -243,6 +249,13 @@ async fn setup_login_csrf_rbac_deactivate_and_logout_flow() {
     );
     assert_eq!(
         send_get(&app, "/admin/settings", Some(&doc_cookie))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    // Assistant can access full reports (aligned with Doctor) while staying blocked from admin pages
+    assert_eq!(
+        send_get(&app, "/reports", Some(&asst_cookie))
             .await
             .status(),
         StatusCode::OK
@@ -561,4 +574,255 @@ async fn login_rate_limit_blocks_sixth_attempt_without_affecting_other_users() {
     // Another username is NOT blocked
     let other_ok = send_form(&app, "/login", None, "username=dokter&password=Password123").await;
     assert_eq!(other_ok.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn delete_expired_sessions_removes_only_expired_and_preserves_active_session() {
+    let (app, pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Sesi&doctor_name=dr.+Sesi&doctor_sip=SIP-S1&address=Jl.+Sesi&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Sesi&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    let setup_resp = send_form(&app, "/setup", None, setup_body).await;
+    assert_eq!(setup_resp.status(), StatusCode::SEE_OTHER);
+
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin';")
+        .fetch_one(&pool)
+        .await
+        .expect("query admin id");
+
+    // Start from a clean sessions table to assert exact deletion counts.
+    sqlx::query("DELETE FROM sessions;")
+        .execute(&pool)
+        .await
+        .expect("clear initial session");
+
+    let expired_raw = "expired-session-token-test";
+    let expired_hash = hash_token(expired_raw);
+    let active_raw = "active-session-token-test";
+    let active_hash = hash_token(active_raw);
+
+    create_session(
+        &pool,
+        UserId(admin_id),
+        &expired_hash,
+        "csrf-expired",
+        &now_wib_plus_hours(-2),
+    )
+    .await
+    .expect("insert expired session");
+    create_session(
+        &pool,
+        UserId(admin_id),
+        &active_hash,
+        "csrf-active",
+        &now_wib_plus_hours(4),
+    )
+    .await
+    .expect("insert active session");
+
+    let total_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions;")
+        .fetch_one(&pool)
+        .await
+        .expect("count before cleanup");
+    assert_eq!(total_before, 2);
+
+    let deleted = delete_expired_sessions(&pool)
+        .await
+        .expect("delete expired sessions");
+    assert_eq!(deleted, 1);
+
+    let total_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions;")
+        .fetch_one(&pool)
+        .await
+        .expect("count after cleanup");
+    assert_eq!(total_after, 1);
+
+    let expired_remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE token_hash = ?1;")
+            .bind(&expired_hash)
+            .fetch_one(&pool)
+            .await
+            .expect("count expired remaining");
+    assert_eq!(expired_remaining, 0);
+
+    let active_session = find_valid_session_by_hash(&pool, &active_hash, &now_wib())
+        .await
+        .expect("find active session");
+    assert!(active_session.is_some());
+
+    // Active cookie still accesses protected dashboard; expired cookie is redirected to /login.
+    let active_cookie = format!("medic_session={active_raw}");
+    let expired_cookie = format!("medic_session={expired_raw}");
+    assert_eq!(
+        send_get(&app, "/", Some(&active_cookie)).await.status(),
+        StatusCode::OK
+    );
+    let expired_resp = send_get(&app, "/", Some(&expired_cookie)).await;
+    assert_eq!(expired_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(expired_resp.headers().get(LOCATION).unwrap(), "/login");
+
+    // Second run is idempotent with 0 rows affected.
+    let deleted_again = delete_expired_sessions(&pool)
+        .await
+        .expect("second delete expired sessions");
+    assert_eq!(deleted_again, 0);
+}
+
+#[tokio::test]
+async fn login_shared_device_overrides_remember_shift_with_one_hour_session() {
+    let (app, pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Shared&doctor_name=dr.+Shared&doctor_sip=SIP-SH1&address=Jl.+Shared&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Shared&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    let resp = send_form(
+        &app,
+        "/login",
+        None,
+        "username=admin&password=Rahasia123&remember_present=1&remember_shift=1&shared_device=1",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let set_cookie = resp
+        .headers()
+        .get(SET_COOKIE)
+        .expect("set-cookie header")
+        .to_str()
+        .expect("utf8");
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+    assert!(
+        set_cookie.contains("Max-Age=3600"),
+        "shared_device=1 must override remember_shift with Max-Age=3600, got: {set_cookie}"
+    );
+
+    let cookie_pair = extract_cookie_pair(set_cookie);
+    let raw_token = cookie_pair
+        .strip_prefix("medic_session=")
+        .expect("medic_session prefix");
+    let token_hash = hash_token(raw_token);
+
+    let (created_at, expires_at): (String, String) =
+        sqlx::query_as("SELECT created_at, expires_at FROM sessions WHERE token_hash = ?1;")
+            .bind(&token_hash)
+            .fetch_one(&pool)
+            .await
+            .expect("query shared session timestamps");
+
+    let created_dt = chrono::DateTime::parse_from_rfc3339(&created_at).expect("parse created_at");
+    let expires_dt = chrono::DateTime::parse_from_rfc3339(&expires_at).expect("parse expires_at");
+    let ttl_secs = (expires_dt - created_dt).num_seconds();
+    assert!(
+        (3590..=3610).contains(&ttl_secs),
+        "expected ~3600s session TTL for shared device, got {ttl_secs}s"
+    );
+}
+
+#[tokio::test]
+async fn reset_admin_password_cli_resets_reactivates_revokes_sessions_and_rejects_non_admin() {
+    let (app, pool) = setup_app().await;
+
+    let setup_body = "clinic_name=Klinik+Cli&doctor_name=dr.+Cli&doctor_sip=SIP-CL1&address=Jl.+Cli&phone=081234&thermal_width_mm=80&admin_full_name=Admin+Cli&admin_username=admin&admin_password=Rahasia123&admin_password_confirm=Rahasia123";
+    assert_eq!(
+        send_form(&app, "/setup", None, setup_body).await.status(),
+        StatusCode::SEE_OTHER
+    );
+
+    let (admin_cookie, admin_csrf) = login_as(&app, "admin", "Rahasia123").await;
+    let create_doc = format!(
+        "_csrf={admin_csrf}&full_name=dr.+Bukan+Admin&username=dokter&role=DOCTOR&password=Password123"
+    );
+    assert_eq!(
+        send_form(&app, "/admin/users", Some(&admin_cookie), &create_doc)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin';")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Deactivate admin account directly in DB to verify CLI reset reactivates it
+    sqlx::query("UPDATE users SET is_active = 0 WHERE id = ?1;")
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let new_hash = password::hash_password("AdminBaru2026").expect("hash new password");
+
+    // Non-admin username and unknown username are rejected with NotFound
+    assert!(matches!(
+        reset_admin_password_cli(&pool, Some("dokter"), &new_hash).await,
+        Err(AppError::NotFound(_))
+    ));
+    assert!(matches!(
+        reset_admin_password_cli(&pool, Some("tidak_ada"), &new_hash).await,
+        Err(AppError::NotFound(_))
+    ));
+
+    // Default (None) resets first ADMIN account, reactivates it, revokes old sessions, and logs audit
+    let reset_username = reset_admin_password_cli(&pool, None, &new_hash)
+        .await
+        .expect("reset first admin");
+    assert_eq!(reset_username, "admin");
+
+    let is_active: i64 = sqlx::query_scalar("SELECT is_active FROM users WHERE id = ?1;")
+        .bind(admin_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(is_active, 1);
+
+    let active_sessions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?1;")
+            .bind(admin_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(active_sessions, 0);
+
+    // Old admin session is invalid
+    assert_eq!(
+        send_get(&app, "/patients", Some(&admin_cookie))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Old password rejected, new password succeeds
+    assert_eq!(
+        send_form(&app, "/login", None, "username=admin&password=Rahasia123")
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (_new_cookie, _new_csrf) = login_as(&app, "admin", "AdminBaru2026").await;
+
+    // Named reset (case-insensitive) also succeeds
+    let new_hash2 = password::hash_password("AdminBaruKedua2026").expect("hash second");
+    let reset_named = reset_admin_password_cli(&pool, Some("ADMIN"), &new_hash2)
+        .await
+        .expect("reset named admin");
+    assert_eq!(reset_named, "admin");
+    let (_new_cookie2, _new_csrf2) = login_as(&app, "admin", "AdminBaruKedua2026").await;
+
+    // Audit log recorded twice without leaking any password/hash
+    let audits: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM audit_logs WHERE action = 'ADMIN_PASSWORD_RESET_CLI' AND entity_type = 'user' AND entity_id = ?1;",
+    )
+    .bind(admin_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audits.len(), 2);
+    for summary in audits {
+        assert!(!summary.contains("AdminBaru"));
+        assert!(!summary.contains("$argon2"));
+    }
 }

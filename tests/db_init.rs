@@ -94,6 +94,30 @@ async fn memory_pool_creates_all_tables_indexes_and_enforces_fk() {
         assert_eq!(exists, 1, "missing index: {index}");
     }
 
+    let fts_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'patients_fts';",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("query patients_fts");
+    assert_eq!(fts_exists, 1, "missing virtual table: patients_fts");
+
+    for trigger in ["patients_fts_ai", "patients_fts_ad", "patients_fts_au"] {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?1;",
+        )
+        .bind(trigger)
+        .fetch_one(&pool)
+        .await
+        .expect("query trigger");
+        assert_eq!(exists, 1, "missing trigger: {trigger}");
+    }
+
+    sqlx::query("INSERT INTO patients_fts(patients_fts) VALUES('integrity-check');")
+        .execute(&pool)
+        .await
+        .expect("patients_fts integrity-check must succeed");
+
     let fk_res = sqlx::query(
         "INSERT INTO visits (visit_date, queue_number, patient_id, status, created_by, created_at, updated_at)
          VALUES ('2026-12-22', 'A-001', 99999, 'REGISTERED', 99999, '2026-12-22T09:00:00+07:00', '2026-12-22T09:00:00+07:00');",

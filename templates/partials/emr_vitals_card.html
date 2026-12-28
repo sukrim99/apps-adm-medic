@@ -1,0 +1,105 @@
+<section id="emr-vitals-card" class="card card-compact">
+  <div class="card-head" style="margin-bottom:10px;padding-bottom:10px;">
+    <div>
+      <h2 class="card-title-sm">{{ patient_name }} {{ gender_age }}</h2>
+      <p class="cell-sub mono m-0">{{ rm_number }} &middot; Gol. Darah: {{ blood_type_label }}</p>
+    </div>
+    {% if has_allergies %}
+    <span class="badge badge-danger">Alergi: {{ allergies }}</span>
+    {% endif %}
+  </div>
+
+  {% match vitals_saved_msg %}
+  {% when Some with (msg) %}
+  <div class="alert alert-success mb-2" role="status" aria-live="polite">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  {% match vitals_error %}
+  {% when Some with (msg) %}
+  <div class="alert alert-danger mb-2" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+
+  {% match vitals_summary %}
+  {% when Some with (v) %}
+  <div class="vitals-grid-2">
+    <div class="vital-tile">
+      <p class="vital-tile-label">Tekanan Darah</p>
+      <p class="vital-tile-val">{{ v.bp }}</p>
+    </div>
+    <div class="vital-tile">
+      <p class="vital-tile-label">Suhu Tubuh</p>
+      <p class="vital-tile-val{% if v.temp_is_fever %} is-fever{% endif %}">{{ v.temperature }}{% if v.temp_is_fever %} <span class="badge badge-danger" style="margin-left:4px;">Demam</span>{% endif %}</p>
+    </div>
+    <div class="vital-tile">
+      <p class="vital-tile-label">Nadi / Napas</p>
+      <p class="vital-tile-val">{{ v.hr_rr }}</p>
+    </div>
+    <div class="vital-tile">
+      <p class="vital-tile-label">BB / TB</p>
+      <p class="vital-tile-val">{{ v.weight_height }}</p>
+    </div>
+  </div>
+  {% if v.spo2 != "-" %}
+  <p class="cell-sub mono m-0 mt-2"><strong>SpO2:</strong> {{ v.spo2 }}</p>
+  {% endif %}
+  {% if !chief_complaint.is_empty() %}
+  <p class="cell-sub m-0 mt-3"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+  {% endif %}
+  {% if !v.notes.is_empty() %}
+  <p class="cell-sub m-0 mt-2"><strong>Catatan vital:</strong> {{ v.notes }}</p>
+  {% endif %}
+  {% when None %}
+  <p class="text-muted m-0">Belum ada tanda vital.</p>
+  {% if !chief_complaint.is_empty() %}
+  <p class="cell-sub m-0 mt-2"><strong>Keluhan awal:</strong> {{ chief_complaint }}</p>
+  {% endif %}
+  {% endmatch %}
+
+  <details class="mt-3"{% if vitals_summary.is_none() || vitals_error.is_some() %} open{% endif %}>
+    <summary class="details-summary">{% if vitals_summary.is_some() %}Ubah Tanda Vital{% else %}Isi Tanda Vital Sekarang{% endif %}</summary>
+    <form method="post" action="/emr/{{ visit_id }}/vitals" hx-post="/emr/{{ visit_id }}/vitals" hx-target="#emr-vitals-card" hx-swap="outerHTML" class="form-stack mt-3">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="emr-vitals-grid">
+        <div class="form-group">
+          <label for="ev_systolic_mmhg">TD Sistol (mmHg)</label>
+          <input id="ev_systolic_mmhg" name="systolic_mmhg" type="number" min="40" max="300" class="mono" value="{{ vitals_form.systolic_mmhg }}" placeholder="120">
+        </div>
+        <div class="form-group">
+          <label for="ev_diastolic_mmhg">TD Diastol (mmHg)</label>
+          <input id="ev_diastolic_mmhg" name="diastolic_mmhg" type="number" min="20" max="200" class="mono" value="{{ vitals_form.diastolic_mmhg }}" placeholder="80">
+        </div>
+        <div class="form-group">
+          <label for="ev_heart_rate_bpm">Nadi (x/mnt)</label>
+          <input id="ev_heart_rate_bpm" name="heart_rate_bpm" type="number" min="20" max="260" class="mono" value="{{ vitals_form.heart_rate_bpm }}" placeholder="80">
+        </div>
+        <div class="form-group">
+          <label for="ev_temperature_c">Suhu (&deg;C)</label>
+          <input id="ev_temperature_c" name="temperature_c" type="text" inputmode="decimal" class="mono" value="{{ vitals_form.temperature_c }}" placeholder="36.7">
+        </div>
+        <div class="form-group">
+          <label for="ev_respiratory_rate">Napas (x/mnt)</label>
+          <input id="ev_respiratory_rate" name="respiratory_rate" type="number" min="5" max="80" class="mono" value="{{ vitals_form.respiratory_rate }}" placeholder="18">
+        </div>
+        <div class="form-group">
+          <label for="ev_spo2_pct">SpO2 (%)</label>
+          <input id="ev_spo2_pct" name="spo2_pct" type="number" min="50" max="100" class="mono" value="{{ vitals_form.spo2_pct }}" placeholder="98">
+        </div>
+        <div class="form-group">
+          <label for="ev_weight_kg">BB (kg)</label>
+          <input id="ev_weight_kg" name="weight_kg" type="text" inputmode="decimal" class="mono" value="{{ vitals_form.weight_kg }}" placeholder="54.5">
+        </div>
+        <div class="form-group">
+          <label for="ev_height_cm">TB (cm)</label>
+          <input id="ev_height_cm" name="height_cm" type="text" inputmode="decimal" class="mono" value="{{ vitals_form.height_cm }}" placeholder="160">
+        </div>
+        <div class="form-group span-2">
+          <label for="ev_notes">Catatan Vital (Opsional)</label>
+          <input id="ev_notes" name="notes" type="text" value="{{ vitals_form.notes }}" placeholder="Catatan singkat tanda vital">
+        </div>
+      </div>
+      <button type="submit" class="btn btn-secondary btn-block">Simpan Tanda Vital</button>
+    </form>
+  </details>
+</section>

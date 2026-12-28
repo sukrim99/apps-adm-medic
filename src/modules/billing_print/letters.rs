@@ -9,7 +9,8 @@ use serde::Deserialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::domain::{
-    format_date_short_id, format_time_wib, now_wib, today_wib, LetterType, Role, UserId, VisitId,
+    calculate_age_years, format_date_short_id, format_time_wib, now_wib, today_wib, LetterType,
+    Role, UserId, VisitId,
 };
 use crate::error::AppError;
 use crate::modules::core_auth::repo as auth_repo;
@@ -105,7 +106,7 @@ struct LetterFormTemplate {
     queue_number: String,
     rm_number: String,
     patient_name: String,
-    birth_date: String,
+    patient_age_display: String,
     gender_label: &'static str,
     letter_type: String,
     sick_days: String,
@@ -135,7 +136,7 @@ struct LetterPrintTemplate {
     paper_class: &'static str,
     patient_name: String,
     rm_number: String,
-    birth_date: String,
+    patient_age_display: String,
     gender_label: &'static str,
     patient_address: String,
     sick_days: i64,
@@ -568,6 +569,10 @@ async fn render_letter_form(
 
     let existing_letters = list_letters_for_visit(&state.pool, visit_id).await?;
     let clinic_name = load_clinic_name(&state.pool).await?;
+    let today = today_wib();
+    let patient_age_display = calculate_age_years(&header.birth_date, &today)
+        .map(|a| format!("{a} thn"))
+        .unwrap_or_else(|| "-".to_string());
 
     Ok((
         status,
@@ -579,7 +584,7 @@ async fn render_letter_form(
             queue_number: header.queue_number,
             rm_number: header.rm_number,
             patient_name: header.patient_name,
-            birth_date: format_date_short_id(&header.birth_date),
+            patient_age_display,
             gender_label: gender_label(&header.gender),
             letter_type: form_state.letter_type,
             sick_days: form_state.sick_days,
@@ -751,6 +756,11 @@ async fn letter_print(
             }
         };
 
+    let today = today_wib();
+    let patient_age_display = calculate_age_years(&row.birth_date, &today)
+        .map(|a| format!("{a} tahun"))
+        .unwrap_or_else(|| "-".to_string());
+
     Ok(HtmlTemplate(LetterPrintTemplate {
         clinic_name,
         clinic_address,
@@ -766,7 +776,7 @@ async fn letter_print(
         paper_class,
         patient_name: row.patient_name,
         rm_number: row.rm_number,
-        birth_date: format_date_short_id(&row.birth_date),
+        patient_age_display,
         gender_label: gender_label(&row.gender),
         patient_address: row.patient_address,
         sick_days,

@@ -3,6 +3,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
+use sqlx::SqlitePool;
 
 use crate::domain::{
     format_date_short_id, format_gender_age, format_rupiah, format_time_wib, today_wib,
@@ -19,6 +20,7 @@ use crate::web::{load_clinic_name, AppState, FlashMessage, ShellContext};
 #[derive(Deserialize)]
 pub struct MsgQuery {
     msg: Option<String>,
+    paid_visit: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ pub struct VoidInvoiceForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
     reason: String,
+    return_stock: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -60,8 +63,10 @@ struct BillingQueueItem {
 }
 
 struct PaidInvoiceItem {
+    invoice_id: i64,
     visit_id: i64,
     invoice_number: String,
+    rm_number: String,
     patient_name: String,
     total_label: String,
     method_label: &'static str,
@@ -101,7 +106,9 @@ struct BillingPayTemplate {
     flash_message: Option<FlashMessage>,
     form_error: Option<String>,
     can_pay: bool,
+    can_user_pay: bool,
     can_void: bool,
+    has_dispensed_rx: bool,
     visit_id: i64,
     invoice_number: String,
     queue_number: String,
@@ -119,6 +126,9 @@ struct BillingPayTemplate {
     discount_amount: String,
     payment_method: String,
     paid_amount: String,
+    pending_queue: Vec<BillingQueueItem>,
+    paid_today: Vec<PaidInvoiceItem>,
+    last_paid_visit_id: Option<i64>,
 }
 
 #[derive(Template)]
@@ -144,6 +154,33 @@ struct ReceiptTemplate {
     change_label: String,
     method_label: &'static str,
     has_discount: bool,
+}
+
+pub struct TxDetailItemView {
+    pub item_type_label: &'static str,
+    pub item_name: String,
+    pub qty: i64,
+    pub unit_price_label: String,
+    pub line_total_label: String,
+}
+
+#[derive(Template)]
+#[template(path = "partials/tx_detail_modal_body.html")]
+pub struct TxDetailModalTemplate {
+    pub invoice_number: String,
+    pub visit_id: i64,
+    pub patient_name: String,
+    pub rm_number: String,
+    pub paid_at_display: String,
+    pub method_label: &'static str,
+    pub subtotal_label: String,
+    pub discount_label: String,
+    pub has_discount: bool,
+    pub total_label: String,
+    pub paid_label: String,
+    pub change_label: String,
+    pub can_print_receipt: bool,
+    pub items: Vec<TxDetailItemView>,
 }
 
 #[derive(Template)]
@@ -203,6 +240,57 @@ fn format_timestamp_display(raw: &str) -> String {
     }
 }
 
+fn strip_rupiah_separators(raw: &str, label: &str) -> Result<String, AppError> {
+    let mut s = raw.trim();
+    if s.len() >= 2 && s.as_bytes()[..2].eq_ignore_ascii_case(b"rp") {
+        s = s[2..].trim();
+    }
+    if s.contains('-') {
+        return Err(AppError::Validation(format!(
+            "{label} tidak boleh negatif."
+        )));
+    }
+    if s.contains('.') {
+        let mut groups = s.split('.');
+        let first = groups.next().unwrap_or("");
+        if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AppError::Validation(format!(
+                "{label} harus berupa angka bulat (contoh: 50000 atau 50.000)."
+            )));
+        }
+        let mut digits = String::with_capacity(s.len());
+        digits.push_str(first);
+        for group in groups {
+            if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(AppError::Validation(format!(
+                    "{label} harus berupa angka bulat (contoh: 50000 atau 50.000)."
+                )));
+            }
+            digits.push_str(group);
+        }
+        return Ok(digits);
+    }
+
+    let mut digits = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if ch.is_ascii_whitespace() {
+            continue;
+        } else {
+            return Err(AppError::Validation(format!(
+                "{label} harus berupa angka bulat."
+            )));
+        }
+    }
+    if digits.is_empty() {
+        return Err(AppError::Validation(format!(
+            "{label} harus berupa angka bulat."
+        )));
+    }
+    Ok(digits)
+}
+
 fn parse_non_negative_i64(raw: &str, label: &str, allow_empty_zero: bool) -> Result<i64, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -211,7 +299,8 @@ fn parse_non_negative_i64(raw: &str, label: &str, allow_empty_zero: bool) -> Res
         }
         return Err(AppError::Validation(format!("{label} wajib diisi.")));
     }
-    let val = trimmed
+    let cleaned = strip_rupiah_separators(trimmed, label)?;
+    let val = cleaned
         .parse::<i64>()
         .map_err(|_| AppError::Validation(format!("{label} harus berupa angka bulat.")))?;
     if val < 0 {
@@ -233,12 +322,48 @@ fn flash_from_code(code: Option<&str>) -> Option<FlashMessage> {
             text: "Pembayaran dibatalkan untuk koreksi. Anda dapat memproses pembayaran ulang."
                 .to_string(),
         }),
+        Some("voided_returned") => Some(FlashMessage {
+            kind: "success",
+            text: "Pembayaran dibatalkan dan stok obat dikembalikan ke batch asal. Pasien kembali ke antrean Farmasi."
+                .to_string(),
+        }),
         Some("created") => Some(FlashMessage {
             kind: "success",
             text: "Tarif jasa baru berhasil ditambahkan.".to_string(),
         }),
         _ => None,
     }
+}
+
+fn map_pending_queue(rows: Vec<repo::PendingBillingRow>) -> Vec<BillingQueueItem> {
+    rows.into_iter()
+        .map(|row| BillingQueueItem {
+            visit_id: row.visit_id,
+            queue_number: row.queue_number,
+            rm_number: row.rm_number,
+            patient_name: row.patient_name,
+            total_label: format_rupiah(row.total_amount),
+        })
+        .collect()
+}
+
+fn map_paid_today(rows: Vec<repo::PaidInvoiceRow>) -> Vec<PaidInvoiceItem> {
+    rows.into_iter()
+        .map(|row| PaidInvoiceItem {
+            invoice_id: row.invoice_id,
+            visit_id: row.visit_id,
+            invoice_number: row.invoice_number,
+            rm_number: row.rm_number,
+            patient_name: row.patient_name,
+            total_label: format_rupiah(row.total_amount),
+            method_label: payment_method_label(row.payment_method.as_deref()),
+            paid_at: row
+                .paid_at
+                .as_deref()
+                .map(format_timestamp_display)
+                .unwrap_or_else(|| "-".to_string()),
+        })
+        .collect()
 }
 
 pub async fn billing_index(
@@ -259,34 +384,8 @@ pub async fn billing_index(
     let clinic_name = load_clinic_name(&state.pool).await?;
     let today = today_wib();
 
-    let pending = repo::list_pending_billing(&state.pool)
-        .await?
-        .into_iter()
-        .map(|row| BillingQueueItem {
-            visit_id: row.visit_id,
-            queue_number: row.queue_number,
-            rm_number: row.rm_number,
-            patient_name: row.patient_name,
-            total_label: format_rupiah(row.total_amount),
-        })
-        .collect();
-
-    let paid_today = repo::list_paid_today(&state.pool, &today)
-        .await?
-        .into_iter()
-        .map(|row| PaidInvoiceItem {
-            visit_id: row.visit_id,
-            invoice_number: row.invoice_number,
-            patient_name: row.patient_name,
-            total_label: format_rupiah(row.total_amount),
-            method_label: payment_method_label(row.payment_method.as_deref()),
-            paid_at: row
-                .paid_at
-                .as_deref()
-                .map(format_timestamp_display)
-                .unwrap_or_else(|| "-".to_string()),
-        })
-        .collect();
+    let pending = map_pending_queue(repo::list_pending_billing(&state.pool).await?);
+    let paid_today = map_paid_today(repo::list_paid_today(&state.pool, &today).await?);
 
     Ok(HtmlTemplate(BillingIndexTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "billing"),
@@ -305,14 +404,20 @@ struct PayFormState {
     paid_amount: String,
 }
 
+#[derive(Default)]
+struct PayRenderOptions {
+    flash_message: Option<FlashMessage>,
+    form_error: Option<String>,
+    form_override: Option<PayFormState>,
+    last_paid_visit_id: Option<i64>,
+}
+
 async fn render_pay(
     state: &AppState,
     user: &AuthUser,
     visit_id: VisitId,
     status: StatusCode,
-    flash_message: Option<FlashMessage>,
-    form_error: Option<String>,
-    form_override: Option<PayFormState>,
+    opts: PayRenderOptions,
 ) -> Result<Response, AppError> {
     let header = repo::get_visit_billing_header(&state.pool, visit_id)
         .await?
@@ -356,7 +461,7 @@ async fn render_pay(
         })
         .collect();
 
-    let (discount_amount, payment_method, paid_amount) = match form_override {
+    let (discount_amount, payment_method, paid_amount) = match opts.form_override {
         Some(f) => (f.discount_amount, f.payment_method, f.paid_amount),
         None if is_paid => (
             header.discount_amount.to_string(),
@@ -372,13 +477,19 @@ async fn render_pay(
         ),
     };
 
-    let can_pay = can_accept_payment(user.role)
-        && matches!(visit_status_enum, VisitStatus::Dispensed)
-        && !is_paid;
+    let can_user_pay = can_accept_payment(user.role);
+    let can_pay = can_user_pay && matches!(visit_status_enum, VisitStatus::Dispensed) && !is_paid;
     let can_void = matches!(user.role, Role::Admin | Role::Doctor);
+    let has_dispensed_rx = if is_paid {
+        repo::has_dispensed_prescription(&state.pool, visit_id).await?
+    } else {
+        false
+    };
 
     let clinic_name = load_clinic_name(&state.pool).await?;
     let today = today_wib();
+    let pending_queue = map_pending_queue(repo::list_pending_billing(&state.pool).await?);
+    let paid_today = map_paid_today(repo::list_paid_today(&state.pool, &today).await?);
     let gender_age = format_gender_age(&header.gender, &header.birth_date, &today);
     let invoice_status_label = match invoice_status_enum {
         Some(InvoiceStatus::Paid) => "Lunas",
@@ -396,10 +507,12 @@ async fn render_pay(
         status,
         HtmlTemplate(BillingPayTemplate {
             shell: ShellContext::from_user(clinic_name, user, "billing"),
-            flash_message,
-            form_error,
+            flash_message: opts.flash_message,
+            form_error: opts.form_error,
             can_pay,
+            can_user_pay,
             can_void,
+            has_dispensed_rx,
             visit_id: header.visit_id,
             invoice_number: header.invoice_number.unwrap_or_else(|| "-".to_string()),
             queue_number: header.queue_number,
@@ -417,6 +530,9 @@ async fn render_pay(
             discount_amount,
             payment_method,
             paid_amount,
+            pending_queue,
+            paid_today,
+            last_paid_visit_id: opts.last_paid_visit_id,
         }),
     )
         .into_response())
@@ -443,9 +559,11 @@ pub async fn billing_detail(
         &user,
         VisitId(visit_id),
         StatusCode::OK,
-        flash_from_code(query.msg.as_deref()),
-        None,
-        None,
+        PayRenderOptions {
+            flash_message: flash_from_code(query.msg.as_deref()),
+            last_paid_visit_id: query.paid_visit.filter(|&id| id > 0),
+            ..PayRenderOptions::default()
+        },
     )
     .await
 }
@@ -486,9 +604,14 @@ pub async fn billing_pay(
             &user,
             VisitId(visit_id),
             StatusCode::BAD_REQUEST,
-            None,
-            Some("Metode pembayaran tidak dikenal. Pilih Tunai, QRIS, atau Transfer.".to_string()),
-            make_override(),
+            PayRenderOptions {
+                form_error: Some(
+                    "Metode pembayaran tidak dikenal. Pilih Tunai, QRIS, atau Transfer."
+                        .to_string(),
+                ),
+                form_override: make_override(),
+                ..PayRenderOptions::default()
+            },
         )
         .await;
     };
@@ -501,9 +624,11 @@ pub async fn billing_pay(
                 &user,
                 VisitId(visit_id),
                 StatusCode::BAD_REQUEST,
-                None,
-                Some(msg),
-                make_override(),
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    form_override: make_override(),
+                    ..PayRenderOptions::default()
+                },
             )
             .await;
         }
@@ -518,9 +643,11 @@ pub async fn billing_pay(
                 &user,
                 VisitId(visit_id),
                 StatusCode::BAD_REQUEST,
-                None,
-                Some(msg),
-                make_override(),
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    form_override: make_override(),
+                    ..PayRenderOptions::default()
+                },
             )
             .await;
         }
@@ -537,16 +664,27 @@ pub async fn billing_pay(
     )
     .await
     {
-        Ok(_) => Ok(Redirect::to(&format!("/billing/{visit_id}?msg=paid")).into_response()),
+        Ok(_) => {
+            let pending = repo::list_pending_billing(&state.pool).await?;
+            let target = match pending.first() {
+                Some(next) => {
+                    format!("/billing/{}?msg=paid&paid_visit={visit_id}", next.visit_id)
+                }
+                None => format!("/billing/{visit_id}?msg=paid"),
+            };
+            Ok(Redirect::to(&target).into_response())
+        }
         Err(AppError::Validation(msg)) => {
             render_pay(
                 &state,
                 &user,
                 VisitId(visit_id),
                 StatusCode::BAD_REQUEST,
-                None,
-                Some(msg),
-                make_override(),
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    form_override: make_override(),
+                    ..PayRenderOptions::default()
+                },
             )
             .await
         }
@@ -556,9 +694,11 @@ pub async fn billing_pay(
                 &user,
                 VisitId(visit_id),
                 StatusCode::CONFLICT,
-                None,
-                Some(msg),
-                make_override(),
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    form_override: make_override(),
+                    ..PayRenderOptions::default()
+                },
             )
             .await
         }
@@ -576,17 +716,38 @@ pub async fn billing_void(
     require_role(&user, &[Role::Admin, Role::Doctor])?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
-    match repo::void_invoice(&state.pool, VisitId(visit_id), &form.reason, user.user_id).await {
-        Ok(()) => Ok(Redirect::to(&format!("/billing/{visit_id}?msg=voided")).into_response()),
+    let return_stock = form
+        .return_stock
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
+
+    match repo::void_invoice(
+        &state.pool,
+        VisitId(visit_id),
+        &form.reason,
+        return_stock,
+        user.user_id,
+    )
+    .await
+    {
+        Ok(res) => {
+            let msg = if res.stock_returned {
+                "voided_returned"
+            } else {
+                "voided"
+            };
+            Ok(Redirect::to(&format!("/billing/{visit_id}?msg={msg}")).into_response())
+        }
         Err(AppError::Validation(msg)) => {
             render_pay(
                 &state,
                 &user,
                 VisitId(visit_id),
                 StatusCode::BAD_REQUEST,
-                None,
-                Some(msg),
-                None,
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    ..PayRenderOptions::default()
+                },
             )
             .await
         }
@@ -596,14 +757,90 @@ pub async fn billing_void(
                 &user,
                 VisitId(visit_id),
                 StatusCode::CONFLICT,
-                None,
-                Some(msg),
-                None,
+                PayRenderOptions {
+                    form_error: Some(msg),
+                    ..PayRenderOptions::default()
+                },
             )
             .await
         }
         Err(err) => Err(err),
     }
+}
+
+pub async fn load_tx_detail_modal(
+    pool: &SqlitePool,
+    invoice_id: i64,
+    require_paid: bool,
+) -> Result<TxDetailModalTemplate, AppError> {
+    let detail = repo::get_invoice_detail_by_id(pool, invoice_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Detail transaksi tidak ditemukan.".to_string()))?;
+
+    let invoice_status = InvoiceStatus::parse(&detail.invoice_status)
+        .ok_or_else(|| AppError::Internal("Status tagihan tidak dikenali.".to_string()))?;
+    let is_paid = match invoice_status {
+        InvoiceStatus::Paid => true,
+        InvoiceStatus::Unpaid | InvoiceStatus::Void => false,
+    };
+
+    if require_paid && !is_paid {
+        return Err(AppError::NotFound(
+            "Detail transaksi tidak ditemukan.".to_string(),
+        ));
+    }
+
+    let items = repo::list_invoice_items(pool, detail.invoice_id)
+        .await?
+        .into_iter()
+        .map(|it| TxDetailItemView {
+            item_type_label: item_type_label(&it.item_type),
+            item_name: it.item_name,
+            qty: it.qty,
+            unit_price_label: format_rupiah(it.unit_price),
+            line_total_label: format_rupiah(it.line_total),
+        })
+        .collect();
+
+    Ok(TxDetailModalTemplate {
+        invoice_number: detail.invoice_number,
+        visit_id: detail.visit_id,
+        patient_name: detail.patient_name,
+        rm_number: detail.rm_number,
+        paid_at_display: detail
+            .paid_at
+            .as_deref()
+            .map(format_timestamp_display)
+            .unwrap_or_else(|| "-".to_string()),
+        method_label: payment_method_label(detail.payment_method.as_deref()),
+        subtotal_label: format_rupiah(detail.subtotal),
+        discount_label: format_rupiah(detail.discount_amount),
+        has_discount: detail.discount_amount > 0,
+        total_label: format_rupiah(detail.total_amount),
+        paid_label: format_rupiah(detail.paid_amount),
+        change_label: format_rupiah(detail.change_amount),
+        can_print_receipt: is_paid,
+        items,
+    })
+}
+
+pub async fn billing_invoice_detail(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(invoice_id): Path<i64>,
+) -> Result<HtmlTemplate<TxDetailModalTemplate>, AppError> {
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Receptionist,
+            Role::Assistant,
+            Role::Doctor,
+        ],
+    )?;
+
+    let modal = load_tx_detail_modal(&state.pool, invoice_id, false).await?;
+    Ok(HtmlTemplate(modal))
 }
 
 pub async fn billing_receipt(
@@ -822,5 +1059,38 @@ pub async fn tariff_create(
             render_tariffs(&state, &user, StatusCode::CONFLICT, None, Some(msg)).await
         }
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_rupiah_separators_and_rejects_invalid_tokens() {
+        assert_eq!(
+            parse_non_negative_i64("100.000", "Jumlah bayar", false).unwrap(),
+            100_000
+        );
+        assert_eq!(
+            parse_non_negative_i64("Rp 1.250.000", "Jumlah bayar", false).unwrap(),
+            1_250_000
+        );
+        assert_eq!(
+            parse_non_negative_i64("rp 50 000", "Jumlah bayar", false).unwrap(),
+            50_000
+        );
+        assert_eq!(parse_non_negative_i64("", "Diskon", true).unwrap(), 0);
+        assert!(parse_non_negative_i64("", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("-5.000", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("10.abc", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("50,000", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("Rp .", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("50.00", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("50.5", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("1..000", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64(".500", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("1000.000", "Jumlah bayar", false).is_err());
+        assert!(parse_non_negative_i64("500.", "Jumlah bayar", false).is_err());
     }
 }

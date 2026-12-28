@@ -27,7 +27,7 @@
     {% else %}
     <div class="rx-queue-list">
       {% for item in items %}
-      <a href="/pharmacy/dispense/{{ item.visit_id }}" class="rx-queue-item{% if item.is_selected %} is-selected{% endif %}">
+      <a href="/pharmacy/dispense/{{ item.visit_id }}" class="rx-queue-item{% if item.is_selected %} is-selected{% endif %}"{% if item.is_selected %} aria-current="true"{% endif %}>
         <div>
           <div class="flex-wrap-gap">
             <span class="mono" style="font-weight:700;color:var(--pt);">{{ item.queue_number }}</span>
@@ -67,6 +67,7 @@
         <h2 class="card-title">Detail Resep &mdash; {{ sel.patient_name }} ({{ sel.queue_number }})</h2>
         <p class="page-subtitle">Diresepkan oleh {{ sel.doctor_name }} &middot; Diagnosa: {{ sel.diagnosis }}</p>
       </div>
+      <span class="badge badge-info">{{ sel.prescription_status }}</span>
     </div>
     <div class="table-card mb-3">
       <div class="table-wrap">
@@ -83,7 +84,7 @@
             <tr>
               <td>
                 <div class="cell-title">{{ it.medicine_name }}</div>
-                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}</div>
+                <div class="cell-sub mono">Sisa total: {{ it.available_stock }} {{ it.unit }}{% if it.is_low_stock && !it.is_short %}<span class="badge badge-warning" style="margin-left:6px;">Stok Menipis</span>{% endif %}</div>
               </td>
               <td>
                 <div class="mono" style="font-weight:600;">{{ it.qty }} {{ it.unit }}</div>
@@ -107,7 +108,7 @@
       {% if sel.can_dispense %}
       <form method="post" action="/pharmacy/dispense/{{ sel.visit_id }}" class="inline-form">
         <input type="hidden" name="_csrf" value="{{ shell.csrf_token }}">
-        <button type="submit" class="btn btn-primary">Serahkan Obat</button>
+        <button type="submit" class="btn btn-primary"{% if sel.has_shortage %} disabled aria-disabled="true"{% endif %}>Serahkan Obat</button>
       </form>
       {% endif %}
     </div>

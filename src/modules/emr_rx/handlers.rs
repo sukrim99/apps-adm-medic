@@ -1,5 +1,5 @@
 use askama::Template;
-use axum::extract::{Path, Query, RawForm, State};
+use axum::extract::{Form, Path, Query, RawForm, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use crate::modules::emr_rx::repo::{
     self, parse_custom_service_rows, parse_rx_rows, parse_tariff_ids, CustomServiceInput,
     EmrSaveInput, EmrVisitDetailRow, PriorVisitRow,
 };
+use crate::modules::vitals_triage::repo::{parse_opt_f64, parse_opt_i64, VitalsInput};
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::csrf::verify_csrf;
 use crate::web::template::HtmlTemplate;
@@ -47,6 +48,38 @@ struct VitalsSnapshotView {
     spo2: String,
     weight_height: String,
     notes: String,
+}
+
+pub struct EmrVitalsFormView {
+    pub systolic_mmhg: String,
+    pub diastolic_mmhg: String,
+    pub heart_rate_bpm: String,
+    pub temperature_c: String,
+    pub respiratory_rate: String,
+    pub weight_kg: String,
+    pub height_cm: String,
+    pub spo2_pct: String,
+    pub notes: String,
+}
+
+#[derive(Deserialize)]
+pub struct EmrDetailQuery {
+    vitals_ok: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EmrVitalsForm {
+    #[serde(rename = "_csrf")]
+    csrf: Option<String>,
+    systolic_mmhg: Option<String>,
+    diastolic_mmhg: Option<String>,
+    heart_rate_bpm: Option<String>,
+    temperature_c: Option<String>,
+    respiratory_rate: Option<String>,
+    weight_kg: Option<String>,
+    height_cm: Option<String>,
+    spo2_pct: Option<String>,
+    notes: Option<String>,
 }
 
 struct TariffPresetView {
@@ -157,6 +190,7 @@ struct EmrDetailTemplate {
     flash_message: Option<FlashMessage>,
     form_error: Option<String>,
     visit_id: i64,
+    csrf_token: String,
     queue_number: String,
     rm_number: String,
     patient_name: String,
@@ -167,6 +201,9 @@ struct EmrDetailTemplate {
     allergies: String,
     chief_complaint: String,
     vitals_summary: Option<VitalsSnapshotView>,
+    vitals_form: EmrVitalsFormView,
+    vitals_error: Option<String>,
+    vitals_saved_msg: Option<String>,
     revision_count: i64,
     subjective: String,
     objective: String,
@@ -183,9 +220,36 @@ struct EmrDetailTemplate {
 }
 
 #[derive(Template)]
+#[template(path = "partials/emr_vitals_card.html")]
+struct EmrVitalsCardTemplate {
+    visit_id: i64,
+    csrf_token: String,
+    patient_name: String,
+    gender_age: String,
+    rm_number: String,
+    blood_type_label: String,
+    has_allergies: bool,
+    allergies: String,
+    chief_complaint: String,
+    vitals_summary: Option<VitalsSnapshotView>,
+    vitals_form: EmrVitalsFormView,
+    vitals_error: Option<String>,
+    vitals_saved_msg: Option<String>,
+}
+
+#[derive(Template)]
 #[template(path = "partials/rx_row.html")]
 struct RxRowTemplate {
     medicines: Vec<MedicineOptionView>,
+}
+
+#[derive(Default)]
+struct DetailRenderOverrides {
+    draft: Option<DraftFormValues>,
+    form_error: Option<String>,
+    vitals_form: Option<EmrVitalsFormView>,
+    vitals_error: Option<String>,
+    vitals_saved_msg: Option<String>,
 }
 
 struct DraftFormValues {
@@ -356,12 +420,148 @@ fn build_preset_prices_json(tariffs: &[repo::TariffRow]) -> String {
     out
 }
 
+fn opt_to_string<T: ToString>(val: Option<T>) -> String {
+    val.map(|v| v.to_string()).unwrap_or_default()
+}
+
+fn build_vitals_form_view(detail: &EmrVisitDetailRow) -> EmrVitalsFormView {
+    EmrVitalsFormView {
+        systolic_mmhg: opt_to_string(detail.systolic_mmhg),
+        diastolic_mmhg: opt_to_string(detail.diastolic_mmhg),
+        heart_rate_bpm: opt_to_string(detail.heart_rate_bpm),
+        temperature_c: opt_to_string(detail.temperature_c),
+        respiratory_rate: opt_to_string(detail.respiratory_rate),
+        weight_kg: opt_to_string(detail.weight_kg),
+        height_cm: opt_to_string(detail.height_cm),
+        spo2_pct: opt_to_string(detail.spo2_pct),
+        notes: detail.vitals_notes.clone().unwrap_or_default(),
+    }
+}
+
+fn form_to_vitals_view(form: &EmrVitalsForm) -> EmrVitalsFormView {
+    EmrVitalsFormView {
+        systolic_mmhg: form.systolic_mmhg.clone().unwrap_or_default(),
+        diastolic_mmhg: form.diastolic_mmhg.clone().unwrap_or_default(),
+        heart_rate_bpm: form.heart_rate_bpm.clone().unwrap_or_default(),
+        temperature_c: form.temperature_c.clone().unwrap_or_default(),
+        respiratory_rate: form.respiratory_rate.clone().unwrap_or_default(),
+        weight_kg: form.weight_kg.clone().unwrap_or_default(),
+        height_cm: form.height_cm.clone().unwrap_or_default(),
+        spo2_pct: form.spo2_pct.clone().unwrap_or_default(),
+        notes: form.notes.clone().unwrap_or_default(),
+    }
+}
+
+fn parse_emr_vitals_form(form: &EmrVitalsForm) -> Result<VitalsInput, AppError> {
+    let systolic_mmhg = parse_opt_i64(
+        form.systolic_mmhg.as_deref().unwrap_or(""),
+        "Tekanan darah sistolik",
+        40,
+        300,
+    )?;
+    let diastolic_mmhg = parse_opt_i64(
+        form.diastolic_mmhg.as_deref().unwrap_or(""),
+        "Tekanan darah diastolik",
+        20,
+        200,
+    )?;
+    let heart_rate_bpm = parse_opt_i64(
+        form.heart_rate_bpm.as_deref().unwrap_or(""),
+        "Nadi",
+        20,
+        260,
+    )?;
+    let temperature_c = parse_opt_f64(
+        form.temperature_c.as_deref().unwrap_or(""),
+        "Suhu tubuh",
+        30.0,
+        45.0,
+    )?;
+    let respiratory_rate = parse_opt_i64(
+        form.respiratory_rate.as_deref().unwrap_or(""),
+        "Respirasi",
+        5,
+        80,
+    )?;
+    let weight_kg = parse_opt_f64(
+        form.weight_kg.as_deref().unwrap_or(""),
+        "Berat badan",
+        0.5,
+        350.0,
+    )?;
+    let height_cm = parse_opt_f64(
+        form.height_cm.as_deref().unwrap_or(""),
+        "Tinggi badan",
+        25.0,
+        260.0,
+    )?;
+    let spo2_pct = parse_opt_i64(
+        form.spo2_pct.as_deref().unwrap_or(""),
+        "Saturasi oksigen (SpO2)",
+        50,
+        100,
+    )?;
+
+    Ok(VitalsInput {
+        systolic_mmhg,
+        diastolic_mmhg,
+        heart_rate_bpm,
+        temperature_c,
+        respiratory_rate,
+        weight_kg,
+        height_cm,
+        spo2_pct,
+        notes: form.notes.clone().unwrap_or_default(),
+        chief_complaint: String::new(),
+        allergies: String::new(),
+    })
+}
+
+async fn render_vitals_card_response(
+    state: &AppState,
+    user: &AuthUser,
+    visit_id: VisitId,
+    vitals_form_override: Option<EmrVitalsFormView>,
+    vitals_error: Option<String>,
+    vitals_saved_msg: Option<String>,
+) -> Result<Response, AppError> {
+    let detail = repo::get_emr_visit_detail(&state.pool, visit_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Data kunjungan tidak ditemukan.".to_string()))?;
+    let today = today_wib();
+    let gender_age = format_gender_age(&detail.gender, &detail.birth_date, &today);
+    let blood_type_label = if detail.blood_type.trim().is_empty() {
+        "-".to_string()
+    } else {
+        detail.blood_type.clone()
+    };
+    let has_allergies = !detail.allergies.trim().is_empty();
+    let vitals_summary = build_vitals_snapshot(&detail);
+    let vitals_form = vitals_form_override.unwrap_or_else(|| build_vitals_form_view(&detail));
+
+    Ok(HtmlTemplate(EmrVitalsCardTemplate {
+        visit_id: detail.visit_id,
+        csrf_token: user.csrf_token.clone(),
+        patient_name: detail.patient_name,
+        gender_age,
+        rm_number: detail.rm_number,
+        blood_type_label,
+        has_allergies,
+        allergies: detail.allergies,
+        chief_complaint: detail.chief_complaint,
+        vitals_summary,
+        vitals_form,
+        vitals_error,
+        vitals_saved_msg,
+    })
+    .into_response())
+}
+
 async fn render_detail_response(
     state: &AppState,
     user: &AuthUser,
     visit_id: VisitId,
-    draft: Option<DraftFormValues>,
-    form_error: Option<String>,
+    overrides: DetailRenderOverrides,
     status_code: StatusCode,
 ) -> Result<Response, AppError> {
     let detail = repo::get_emr_visit_detail(&state.pool, visit_id)
@@ -374,70 +574,71 @@ async fn render_detail_response(
     let history_rows =
         repo::list_prior_visits(&state.pool, PatientId(detail.patient_id), visit_id).await?;
 
-    let (subjective, objective, assessment, icd10_code, plan, service_rows, rx_items) = match draft
-    {
-        Some(d) => (
-            d.subjective,
-            d.objective,
-            d.assessment,
-            d.icd10_code,
-            d.plan,
-            d.service_rows,
-            d.rx_items,
-        ),
-        None => {
-            let latest = repo::get_latest_soap(&state.pool, visit_id).await?;
-            let existing_svcs = repo::list_existing_service_items(&state.pool, visit_id).await?;
-            let svc_rows = if !existing_svcs.is_empty() {
-                existing_svcs
+    let (subjective, objective, assessment, icd10_code, plan, service_rows, rx_items) =
+        match overrides.draft {
+            Some(d) => (
+                d.subjective,
+                d.objective,
+                d.assessment,
+                d.icd10_code,
+                d.plan,
+                d.service_rows,
+                d.rx_items,
+            ),
+            None => {
+                let latest = repo::get_latest_soap(&state.pool, visit_id).await?;
+                let existing_svcs =
+                    repo::list_existing_service_items(&state.pool, visit_id).await?;
+                let svc_rows = if !existing_svcs.is_empty() {
+                    existing_svcs
+                        .into_iter()
+                        .map(|s| ServiceRowView {
+                            name: s.item_name,
+                            price: s.unit_price,
+                        })
+                        .collect()
+                } else if let Some(first_tariff) = tariff_rows.first() {
+                    vec![ServiceRowView {
+                        name: first_tariff.name.clone(),
+                        price: first_tariff.price,
+                    }]
+                } else {
+                    vec![ServiceRowView {
+                        name: "Konsultasi Dokter Umum".to_string(),
+                        price: 0,
+                    }]
+                };
+                let rx_rows = repo::list_existing_rx_items(&state.pool, visit_id).await?;
+                let rx = rx_rows
                     .into_iter()
-                    .map(|s| ServiceRowView {
-                        name: s.item_name,
-                        price: s.unit_price,
+                    .map(|r| ExistingRxItemView {
+                        medicine_id: r.medicine_id,
+                        qty: r.qty,
+                        dosage_instruction: r.dosage_instruction,
                     })
-                    .collect()
-            } else if let Some(first_tariff) = tariff_rows.first() {
-                vec![ServiceRowView {
-                    name: first_tariff.name.clone(),
-                    price: first_tariff.price,
-                }]
-            } else {
-                vec![ServiceRowView {
-                    name: "Konsultasi Dokter Umum".to_string(),
-                    price: 0,
-                }]
-            };
-            let rx_rows = repo::list_existing_rx_items(&state.pool, visit_id).await?;
-            let rx = rx_rows
-                .into_iter()
-                .map(|r| ExistingRxItemView {
-                    medicine_id: r.medicine_id,
-                    qty: r.qty,
-                    dosage_instruction: r.dosage_instruction,
-                })
-                .collect();
-            match latest {
-                Some(soap) => (
-                    soap.subjective,
-                    soap.objective,
-                    soap.assessment,
-                    soap.icd10_code,
-                    soap.plan,
-                    svc_rows,
-                    rx,
-                ),
-                None => (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    svc_rows,
-                    rx,
-                ),
+                    .collect();
+                match latest {
+                    Some(soap) => (
+                        soap.subjective,
+                        soap.objective,
+                        soap.assessment,
+                        soap.icd10_code,
+                        soap.plan,
+                        svc_rows,
+                        rx,
+                    ),
+                    None => (
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        svc_rows,
+                        rx,
+                    ),
+                }
             }
-        }
-    };
+        };
 
     let service_subtotal: i64 = service_rows.iter().map(|s| s.price.max(0)).sum();
     let preset_prices_json = build_preset_prices_json(&tariff_rows);
@@ -504,14 +705,18 @@ async fn render_detail_response(
     };
     let has_allergies = !detail.allergies.trim().is_empty();
     let vitals_summary = build_vitals_snapshot(&detail);
+    let vitals_form = overrides
+        .vitals_form
+        .unwrap_or_else(|| build_vitals_form_view(&detail));
 
     Ok((
         status_code,
         HtmlTemplate(EmrDetailTemplate {
             shell: ShellContext::from_user(clinic_name, user, "emr"),
             flash_message: None,
-            form_error,
+            form_error: overrides.form_error,
             visit_id: detail.visit_id,
+            csrf_token: user.csrf_token.clone(),
             queue_number: detail.queue_number,
             rm_number: detail.rm_number,
             patient_name: detail.patient_name,
@@ -522,6 +727,9 @@ async fn render_detail_response(
             allergies: detail.allergies,
             chief_complaint: detail.chief_complaint,
             vitals_summary,
+            vitals_form,
+            vitals_error: overrides.vitals_error,
+            vitals_saved_msg: overrides.vitals_saved_msg,
             revision_count,
             subjective,
             objective,
@@ -585,9 +793,143 @@ pub async fn emr_detail_page(
     State(state): State<AppState>,
     user: AuthUser,
     Path(visit_id): Path<i64>,
+    Query(query): Query<EmrDetailQuery>,
 ) -> Result<Response, AppError> {
     require_role(&user, &[Role::Admin, Role::Doctor])?;
-    render_detail_response(&state, &user, VisitId(visit_id), None, None, StatusCode::OK).await
+    let vitals_saved_msg = if query.vitals_ok.as_deref() == Some("1") {
+        Some("Tanda vital berhasil disimpan.".to_string())
+    } else {
+        None
+    };
+    render_detail_response(
+        &state,
+        &user,
+        VisitId(visit_id),
+        DetailRenderOverrides {
+            vitals_saved_msg,
+            ..DetailRenderOverrides::default()
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+pub async fn emr_vitals_submit(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(visit_id): Path<i64>,
+    Form(form): Form<EmrVitalsForm>,
+) -> Result<Response, AppError> {
+    require_role(&user, &[Role::Admin, Role::Doctor])?;
+    verify_csrf(&user, &headers, form.csrf.as_deref())?;
+
+    let is_htmx = headers
+        .get("hx-request")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let submitted_view = form_to_vitals_view(&form);
+
+    let input = match parse_emr_vitals_form(&form) {
+        Ok(parsed) => parsed,
+        Err(AppError::Validation(msg)) => {
+            if is_htmx {
+                return render_vitals_card_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    Some(submitted_view),
+                    Some(msg),
+                    None,
+                )
+                .await;
+            }
+            return render_detail_response(
+                &state,
+                &user,
+                VisitId(visit_id),
+                DetailRenderOverrides {
+                    vitals_form: Some(submitted_view),
+                    vitals_error: Some(msg),
+                    ..DetailRenderOverrides::default()
+                },
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
+        Err(err) => return Err(err),
+    };
+
+    match repo::upsert_vitals_from_emr(&state.pool, VisitId(visit_id), &input, user.user_id).await {
+        Ok(()) => {
+            if is_htmx {
+                render_vitals_card_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    None,
+                    None,
+                    Some("Tanda vital berhasil disimpan.".to_string()),
+                )
+                .await
+            } else {
+                Ok(Redirect::to(&format!("/emr/{visit_id}?vitals_ok=1")).into_response())
+            }
+        }
+        Err(AppError::Validation(msg)) => {
+            if is_htmx {
+                render_vitals_card_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    Some(submitted_view),
+                    Some(msg),
+                    None,
+                )
+                .await
+            } else {
+                render_detail_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    DetailRenderOverrides {
+                        vitals_form: Some(submitted_view),
+                        vitals_error: Some(msg),
+                        ..DetailRenderOverrides::default()
+                    },
+                    StatusCode::BAD_REQUEST,
+                )
+                .await
+            }
+        }
+        Err(AppError::Conflict(msg)) => {
+            if is_htmx {
+                render_vitals_card_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    Some(submitted_view),
+                    Some(msg),
+                    None,
+                )
+                .await
+            } else {
+                render_detail_response(
+                    &state,
+                    &user,
+                    VisitId(visit_id),
+                    DetailRenderOverrides {
+                        vitals_form: Some(submitted_view),
+                        vitals_error: Some(msg),
+                        ..DetailRenderOverrides::default()
+                    },
+                    StatusCode::CONFLICT,
+                )
+                .await
+            }
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn format_vitals_inline(row: &PriorVisitRow) -> String {
@@ -839,8 +1181,11 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error()),
-                Some(msg),
+                DetailRenderOverrides {
+                    draft: Some(draft_for_error()),
+                    form_error: Some(msg),
+                    ..DetailRenderOverrides::default()
+                },
                 StatusCode::BAD_REQUEST,
             )
             .await;
@@ -856,8 +1201,11 @@ pub async fn emr_submit(
                     &state,
                     &user,
                     VisitId(visit_id),
-                    Some(draft_for_error()),
-                    Some(msg),
+                    DetailRenderOverrides {
+                        draft: Some(draft_for_error()),
+                        form_error: Some(msg),
+                        ..DetailRenderOverrides::default()
+                    },
                     StatusCode::BAD_REQUEST,
                 )
                 .await;
@@ -872,8 +1220,11 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error()),
-                Some(msg),
+                DetailRenderOverrides {
+                    draft: Some(draft_for_error()),
+                    form_error: Some(msg),
+                    ..DetailRenderOverrides::default()
+                },
                 StatusCode::BAD_REQUEST,
             )
             .await;
@@ -899,8 +1250,11 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error()),
-                Some(msg),
+                DetailRenderOverrides {
+                    draft: Some(draft_for_error()),
+                    form_error: Some(msg),
+                    ..DetailRenderOverrides::default()
+                },
                 StatusCode::BAD_REQUEST,
             )
             .await
@@ -910,8 +1264,11 @@ pub async fn emr_submit(
                 &state,
                 &user,
                 VisitId(visit_id),
-                Some(draft_for_error()),
-                Some(msg),
+                DetailRenderOverrides {
+                    draft: Some(draft_for_error()),
+                    form_error: Some(msg),
+                    ..DetailRenderOverrides::default()
+                },
                 StatusCode::CONFLICT,
             )
             .await

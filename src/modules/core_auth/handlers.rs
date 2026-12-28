@@ -60,6 +60,11 @@ struct UsersTemplate {
     form_role: String,
 }
 
+struct LanCandidateView {
+    address: String,
+    iface: String,
+}
+
 #[derive(Template)]
 #[template(path = "auth/settings.html")]
 struct SettingsTemplate {
@@ -73,6 +78,8 @@ struct SettingsTemplate {
     phone: String,
     receipt_footer: String,
     thermal_width_mm: i64,
+    lan_candidates: Vec<LanCandidateView>,
+    database_path_display: String,
     form_error: Option<String>,
 }
 
@@ -96,6 +103,7 @@ pub struct LoginForm {
     password: String,
     remember_present: Option<String>,
     remember_shift: Option<String>,
+    shared_device: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -149,29 +157,34 @@ async fn load_clinic_name(state: &AppState) -> Result<String, AppError> {
         .unwrap_or_else(|| "Klinik Praktik Mandiri".to_string()))
 }
 
+#[derive(Clone, Copy)]
+enum SessionMode {
+    SharedDevice,
+    RememberShift,
+    BrowserSession,
+}
+
 async fn issue_session_cookie(
     state: &AppState,
     user_id: UserId,
-    remember_shift: bool,
+    mode: SessionMode,
 ) -> Result<HeaderMap, AppError> {
     let raw_token = generate_random_token();
     let token_hash = hash_token(&raw_token);
     let csrf_token = generate_random_token();
-    let ttl_hours = if remember_shift {
-        state.config.session_ttl_hours
-    } else {
-        4
+    let (ttl_hours, cookie) = match mode {
+        SessionMode::SharedDevice => (1, build_session_cookie(&raw_token, 3600)?),
+        SessionMode::RememberShift => {
+            let ttl = state.config.session_ttl_hours;
+            (ttl, build_session_cookie(&raw_token, ttl * 3600)?)
+        }
+        SessionMode::BrowserSession => (4, build_browser_session_cookie(&raw_token)?),
     };
     let expires_at = now_wib_plus_hours(ttl_hours);
 
     repo::create_session(&state.pool, user_id, &token_hash, &csrf_token, &expires_at).await?;
 
     let mut headers = HeaderMap::new();
-    let cookie = if remember_shift {
-        build_session_cookie(&raw_token, ttl_hours * 3600)?
-    } else {
-        build_browser_session_cookie(&raw_token)?
-    };
     append_set_cookie(&mut headers, cookie);
     Ok(headers)
 }
@@ -286,7 +299,7 @@ pub async fn setup_submit(
     )
     .await?;
 
-    let cookie_headers = issue_session_cookie(&state, admin_id, true).await?;
+    let cookie_headers = issue_session_cookie(&state, admin_id, SessionMode::RememberShift).await?;
     Ok((cookie_headers, Redirect::to("/")).into_response())
 }
 
@@ -406,9 +419,18 @@ pub async fn login_submit(
 
     state.login_limiter.clear(&username);
     let user_id = UserId(user_row.id);
-    let remember_shift =
-        !(form.remember_present.as_deref() == Some("1") && form.remember_shift.is_none());
-    let cookie_headers = issue_session_cookie(&state, user_id, remember_shift).await?;
+    let is_shared_device = form
+        .shared_device
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+    let session_mode = if is_shared_device {
+        SessionMode::SharedDevice
+    } else if form.remember_present.as_deref() == Some("1") && form.remember_shift.is_none() {
+        SessionMode::BrowserSession
+    } else {
+        SessionMode::RememberShift
+    };
+    let cookie_headers = issue_session_cookie(&state, user_id, session_mode).await?;
     audit::record_audit(
         &state.pool,
         Some(user_id),
@@ -727,12 +749,54 @@ pub async fn users_reset_password(
     .await
 }
 
+fn load_lan_candidates(port: u16) -> Vec<LanCandidateView> {
+    let candidates = crate::launcher::detect_lan_ipv4_candidates_offline();
+    if candidates.len() <= 1 {
+        return Vec::new();
+    }
+    candidates
+        .into_iter()
+        .map(|(iface, ip)| LanCandidateView {
+            address: format!("{ip}:{port}"),
+            iface,
+        })
+        .collect()
+}
+
+fn clean_display_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+fn format_database_path_display(path: &std::path::Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    clean_display_path(&resolved)
+}
+
+async fn load_settings_system_info(
+    port: u16,
+    db_path: std::path::PathBuf,
+) -> Result<(Vec<LanCandidateView>, String), AppError> {
+    tokio::task::spawn_blocking(move || {
+        let lan_candidates = load_lan_candidates(port);
+        let database_path_display = format_database_path_display(&db_path);
+        (lan_candidates, database_path_display)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Gagal memuat informasi sistem klinik: {e}")))
+}
+
 pub async fn settings_page(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Response, AppError> {
     require_role(&user, &[Role::Admin, Role::Doctor])?;
     let settings = repo::get_clinic_settings(&state.pool).await?;
+    let (lan_candidates, database_path_display) =
+        load_settings_system_info(state.config.port, state.config.database_path.clone()).await?;
     let (clinic_name, doctor_name, doctor_sip, address, phone, receipt_footer, thermal_width_mm) =
         match settings {
             Some(s) => (
@@ -766,6 +830,8 @@ pub async fn settings_page(
         phone,
         receipt_footer,
         thermal_width_mm,
+        lan_candidates,
+        database_path_display,
         form_error: None,
     })
     .into_response())
@@ -790,6 +856,8 @@ pub async fn settings_update(
         .unwrap_or_else(|| "Semoga lekas sembuh".to_string())
         .trim()
         .to_string();
+    let (lan_candidates, database_path_display) =
+        load_settings_system_info(state.config.port, state.config.database_path.clone()).await?;
     let thermal_width_mm = match form.thermal_width_mm.as_deref() {
         Some("58") => 58,
         Some("80") | None | Some("") => 80,
@@ -807,6 +875,8 @@ pub async fn settings_update(
                     phone,
                     receipt_footer,
                     thermal_width_mm: 80,
+                    lan_candidates,
+                    database_path_display,
                     form_error: Some("Lebar kertas struk harus 58 mm atau 80 mm.".to_string()),
                 }),
             )
@@ -828,6 +898,8 @@ pub async fn settings_update(
                 phone,
                 receipt_footer,
                 thermal_width_mm,
+                lan_candidates,
+                database_path_display,
                 form_error: Some("Nama klinik dan nama dokter wajib diisi.".to_string()),
             }),
         )
@@ -863,7 +935,44 @@ pub async fn settings_update(
         phone,
         receipt_footer,
         thermal_width_mm,
+        lan_candidates,
+        database_path_display,
         form_error: None,
     })
     .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_display_path_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            clean_display_path(std::path::Path::new(r"\\?\C:\KlinikServer\data\clinic.db")),
+            r"C:\KlinikServer\data\clinic.db"
+        );
+        assert_eq!(
+            clean_display_path(std::path::Path::new(r"\\?\UNC\server\share\data\clinic.db")),
+            r"\\server\share\data\clinic.db"
+        );
+        assert_eq!(
+            clean_display_path(std::path::Path::new(r"C:\KlinikServer\data\clinic.db")),
+            r"C:\KlinikServer\data\clinic.db"
+        );
+        assert_eq!(
+            clean_display_path(std::path::Path::new("data/clinic.db")),
+            "data/clinic.db"
+        );
+    }
+
+    #[test]
+    fn format_database_path_display_strips_windows_verbatim_prefix() {
+        let displayed = format_database_path_display(std::path::Path::new("Cargo.toml"));
+        assert!(
+            !displayed.starts_with(r"\\?\"),
+            "display path must not include Windows verbatim prefix: {displayed}"
+        );
+        assert!(displayed.ends_with("Cargo.toml"));
+    }
 }

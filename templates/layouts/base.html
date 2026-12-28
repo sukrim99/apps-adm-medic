@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Beranda{% endblock %} — {{ shell.clinic_name }}</title>
   <link rel="icon" type="image/png" href="/static/img/favicon.png">
-  <link rel="stylesheet" href="/static/css/app.css?v=7">
-  <link rel="stylesheet" href="/static/css/print.css?v=7">
-  <script src="/static/js/htmx.min.js?v=7" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=8">
+  <link rel="stylesheet" href="/static/css/print.css?v=8">
+  <script src="/static/js/htmx.min.js?v=8" defer></script>
 </head>
 <body hx-headers='{"X-CSRF-Token":"{{ shell.csrf_token }}"}'>
   <a href="#main-content" class="skip-link">Lewati ke konten utama</a>
   <div class="app-shell">
-    <aside class="sidebar no-print">
+    <aside id="app-sidebar" class="sidebar no-print">
       <div class="sidebar-brand">
         <a href="/" class="brand-link">
           <img class="brand-logo" src="/static/img/logo-adm-medic.png" alt="" width="32" height="32">
@@ -117,7 +117,7 @@
     <div class="shell-main">
       <header class="topbar no-print">
         <div class="topbar-left">
-          <button type="button" class="btn btn-secondary btn-icon sidebar-toggle" data-sidebar-toggle aria-expanded="false" aria-label="Buka menu navigasi">
+          <button type="button" class="btn btn-secondary btn-icon sidebar-toggle" data-sidebar-toggle aria-controls="app-sidebar" aria-expanded="false" aria-label="Buka menu navigasi">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
           </button>
           <span class="topbar-clinic">{{ shell.clinic_name }}</span>

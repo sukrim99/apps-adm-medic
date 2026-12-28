@@ -1,5 +1,5 @@
 use askama::Template;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::Router;
 use chrono::NaiveDate;
@@ -7,10 +7,11 @@ use serde::Deserialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::domain::{
-    format_date_short_id, format_rupiah, today_wib, today_wib_plus_days, PaymentMethod, Role,
-    VisitStatus,
+    format_date_short_id, format_rupiah, format_time_wib, today_wib, today_wib_plus_days,
+    PaymentMethod, Role, VisitStatus,
 };
 use crate::error::AppError;
+use crate::modules::billing_print::handlers::{load_tx_detail_modal, TxDetailModalTemplate};
 use crate::web::auth::{require_role, AuthUser};
 use crate::web::template::HtmlTemplate;
 use crate::web::{load_clinic_name, AppState, FlashMessage, ShellContext};
@@ -34,8 +35,13 @@ pub struct VisitReportRowView {
 
 #[derive(Debug, Clone)]
 pub struct RevenueRowView {
+    pub invoice_id: i64,
+    pub visit_id: i64,
     pub paid_date: String,
+    pub paid_time: String,
     pub invoice_number: String,
+    pub patient_name: String,
+    pub rm_number: String,
     pub method_label: String,
     pub subtotal_label: String,
     pub discount_label: String,
@@ -72,8 +78,13 @@ pub struct VisitsReportData {
 
 #[derive(Debug, Clone)]
 pub struct RevenueReportRow {
+    pub invoice_id: i64,
+    pub visit_id: i64,
     pub paid_date: String,
+    pub paid_time: String,
     pub invoice_number: String,
+    pub patient_name: String,
+    pub rm_number: String,
     pub method_label: String,
     pub subtotal: i64,
     pub discount_amount: i64,
@@ -110,8 +121,13 @@ struct VisitDbRow {
 
 #[derive(Debug, FromRow)]
 struct InvoiceDbRow {
+    invoice_id: i64,
+    visit_id: i64,
     paid_date: String,
+    paid_at: String,
     invoice_number: String,
+    patient_name: String,
+    rm_number: String,
     payment_method: String,
     subtotal: i64,
     discount_amount: i64,
@@ -204,7 +220,10 @@ pub struct ReportsIndexTemplate {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/reports", get(reports_index))
+    Router::new().route("/reports", get(reports_index)).route(
+        "/reports/transactions/{invoice_id}",
+        get(report_transaction_detail),
+    )
 }
 
 pub fn checked_add_i64(acc: i64, val: i64) -> Result<i64, AppError> {
@@ -330,18 +349,25 @@ pub async fn load_revenue_report(
     end_date: &str,
 ) -> Result<RevenueReportData, AppError> {
     let invoice_rows = sqlx::query_as::<_, InvoiceDbRow>(
-        "SELECT substr(paid_at, 1, 10) AS paid_date,
-                invoice_number,
-                COALESCE(payment_method, '') AS payment_method,
-                subtotal,
-                discount_amount,
-                total_amount
-         FROM invoices
-         WHERE status = 'PAID'
-           AND paid_at IS NOT NULL
-           AND substr(paid_at, 1, 10) >= ?1
-           AND substr(paid_at, 1, 10) <= ?2
-         ORDER BY paid_at DESC, id DESC;",
+        "SELECT i.id AS invoice_id,
+                i.visit_id,
+                substr(i.paid_at, 1, 10) AS paid_date,
+                COALESCE(i.paid_at, '') AS paid_at,
+                i.invoice_number,
+                p.full_name AS patient_name,
+                p.rm_number,
+                COALESCE(i.payment_method, '') AS payment_method,
+                i.subtotal,
+                i.discount_amount,
+                i.total_amount
+         FROM invoices i
+         INNER JOIN visits v ON v.id = i.visit_id
+         INNER JOIN patients p ON p.id = v.patient_id
+         WHERE i.status = 'PAID'
+           AND i.paid_at IS NOT NULL
+           AND substr(i.paid_at, 1, 10) >= ?1
+           AND substr(i.paid_at, 1, 10) <= ?2
+         ORDER BY i.paid_at DESC, i.id DESC;",
     )
     .bind(start_date)
     .bind(end_date)
@@ -399,8 +425,13 @@ pub async fn load_revenue_report(
         };
 
         rows.push(RevenueReportRow {
+            invoice_id: row.invoice_id,
+            visit_id: row.visit_id,
             paid_date: row.paid_date,
+            paid_time: format_time_wib(&row.paid_at),
             invoice_number: row.invoice_number,
+            patient_name: row.patient_name,
+            rm_number: row.rm_number,
             method_label,
             subtotal: row.subtotal,
             discount_amount: row.discount_amount,
@@ -638,8 +669,13 @@ async fn reports_index(
         .rows
         .into_iter()
         .map(|row| RevenueRowView {
+            invoice_id: row.invoice_id,
+            visit_id: row.visit_id,
             paid_date: format_date_short_id(&row.paid_date),
+            paid_time: row.paid_time,
             invoice_number: row.invoice_number,
+            patient_name: row.patient_name,
+            rm_number: row.rm_number,
             method_label: row.method_label,
             subtotal_label: format_rupiah(row.subtotal),
             discount_label: format_rupiah(row.discount_amount),
@@ -716,6 +752,21 @@ async fn reports_index(
         expiring_rows,
         stock_alert_total,
     }))
+}
+
+async fn report_transaction_detail(
+    user: AuthUser,
+    State(state): State<AppState>,
+    Path(invoice_id): Path<i64>,
+) -> Result<HtmlTemplate<TxDetailModalTemplate>, AppError> {
+    if !user.role.can_view_revenue_report() {
+        return Err(AppError::Forbidden(
+            "Anda tidak memiliki izin melihat detail transaksi laporan.".to_string(),
+        ));
+    }
+
+    let modal = load_tx_detail_modal(&state.pool, invoice_id, true).await?;
+    Ok(HtmlTemplate(modal))
 }
 
 #[cfg(test)]

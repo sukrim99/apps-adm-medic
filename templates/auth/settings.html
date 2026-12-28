@@ -44,7 +44,7 @@
         </div>
         <div class="form-group">
           <label for="phone">Nomor Telepon</label>
-          <input id="phone" name="phone" type="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
+          <input id="phone" name="phone" type="tel" autocomplete="tel" value="{{ phone }}"{% if !can_edit %} disabled{% endif %}>
         </div>
         <div class="form-group">
           <label for="doctor_name">Dokter Penanggung Jawab</label>
@@ -56,7 +56,7 @@
         </div>
         <div class="form-group span-2">
           <label for="address">Alamat Lengkap</label>
-          <input id="address" name="address" type="text" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
+          <input id="address" name="address" type="text" autocomplete="street-address" value="{{ address }}"{% if !can_edit %} disabled{% endif %}>
         </div>
         <div class="form-group">
           <label for="receipt_footer">Catatan Bawah Struk</label>
@@ -91,14 +91,28 @@
         </div>
         <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
         <span class="form-hint">Buka alamat ini di browser PC/tablet yang terhubung WiFi sama.</span>
+        {% if !lan_candidates.is_empty() %}
+        <span class="text-muted mt-2">Alamat IP LAN Alternatif</span>
+        {% for c in lan_candidates %}
+        <div class="quick-actions" style="width:100%;justify-content:space-between;">
+          <span class="batch-pill">http&#58;//{{ c.address }} ({{ c.iface }})</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-lan="{{ c.address }}" aria-label="Salin alamat LAN {{ c.address }}">Salin</button>
+        </div>
+        {% endfor %}
+        {% endif %}
+        <span class="form-hint">Bila browser HP belum tersambung, pastikan profil WiFi Windows adalah <strong>Private</strong> dan izinkan akses port aplikasi di Windows Firewall (tersedia skrip otomatis <code class="mono">scripts\setup-lan-firewall.ps1</code> di folder instalasi).</span>
       </div>
       <div class="info-row">
         <span class="text-muted">Status Penyimpanan</span>
         <span class="badge badge-success">Penyimpanan Lokal Aktif</span>
       </div>
+      <div class="info-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+        <span class="text-muted">Lokasi Database Aktif</span>
+        <span class="batch-pill" style="word-break:break-all;">{{ database_path_display }}</span>
+      </div>
       <div class="info-row">
         <span class="text-muted">Versi Aplikasi</span>
-        <span class="mono">adm-medic v1.7</span>
+        <span class="mono">adm-medic v1.9</span>
       </div>
     </div>
     <div class="alert alert-info" role="status">

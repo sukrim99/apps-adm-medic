@@ -41,6 +41,10 @@
       <input id="remember_shift" name="remember_shift" type="checkbox" value="1" checked>
       <span>Tetap masuk di perangkat ini selama shift hari ini</span>
     </label>
+    <label class="check-plain" for="shared_device">
+      <input id="shared_device" name="shared_device" type="checkbox" value="1">
+      <span>Perangkat bersama (keluar otomatis dalam 1 jam)</span>
+    </label>
 
     <button type="submit" class="btn btn-primary btn-block mt-2">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
@@ -50,7 +54,7 @@
 
   <div class="auth-card-foot">
     <span class="label-sm">Lupa kata sandi? Hubungi Admin Klinik.</span>
-    <span class="mono label-sm">v1.7 LAN</span>
+    <span class="mono label-sm">v1.9 LAN</span>
   </div>
 </section>
 {% endblock %}

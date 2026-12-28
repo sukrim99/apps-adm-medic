@@ -16,8 +16,10 @@ pub struct PendingBillingRow {
 
 #[derive(Debug, Clone, FromRow)]
 pub struct PaidInvoiceRow {
+    pub invoice_id: i64,
     pub visit_id: i64,
     pub invoice_number: String,
+    pub rm_number: String,
     pub patient_name: String,
     pub total_amount: i64,
     pub payment_method: Option<String>,
@@ -48,6 +50,23 @@ pub struct VisitBillingHeaderRow {
 }
 
 #[derive(Debug, Clone, FromRow)]
+pub struct InvoiceDetailRow {
+    pub invoice_id: i64,
+    pub visit_id: i64,
+    pub invoice_number: String,
+    pub invoice_status: String,
+    pub patient_name: String,
+    pub rm_number: String,
+    pub payment_method: Option<String>,
+    pub paid_at: Option<String>,
+    pub subtotal: i64,
+    pub discount_amount: i64,
+    pub total_amount: i64,
+    pub paid_amount: i64,
+    pub change_amount: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
 pub struct InvoiceItemRow {
     pub item_type: String,
     pub item_name: String,
@@ -70,6 +89,12 @@ pub struct PaymentResult {
     pub invoice_id: i64,
     pub total_amount: i64,
     pub change_amount: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoidInvoiceResult {
+    pub stock_returned: bool,
+    pub batches_restored: usize,
 }
 
 pub fn format_tariff_code(seq: i64) -> String {
@@ -150,8 +175,10 @@ pub async fn list_paid_today(
     today_iso: &str,
 ) -> Result<Vec<PaidInvoiceRow>, AppError> {
     let rows = sqlx::query_as::<_, PaidInvoiceRow>(
-        "SELECT i.visit_id,
+        "SELECT i.id AS invoice_id,
+                i.visit_id,
                 i.invoice_number,
+                p.rm_number,
                 p.full_name AS patient_name,
                 i.total_amount,
                 i.payment_method,
@@ -199,6 +226,35 @@ pub async fn get_visit_billing_header(
          WHERE v.id = ?1;",
     )
     .bind(visit_id.0)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn get_invoice_detail_by_id(
+    pool: &SqlitePool,
+    invoice_id: i64,
+) -> Result<Option<InvoiceDetailRow>, AppError> {
+    let row = sqlx::query_as::<_, InvoiceDetailRow>(
+        "SELECT i.id AS invoice_id,
+                i.visit_id,
+                i.invoice_number,
+                i.status AS invoice_status,
+                p.full_name AS patient_name,
+                p.rm_number,
+                i.payment_method,
+                i.paid_at,
+                i.subtotal,
+                i.discount_amount,
+                i.total_amount,
+                i.paid_amount,
+                i.change_amount
+         FROM invoices i
+         INNER JOIN visits v ON v.id = i.visit_id
+         INNER JOIN patients p ON p.id = v.patient_id
+         WHERE i.id = ?1;",
+    )
+    .bind(invoice_id)
     .fetch_optional(pool)
     .await?;
     Ok(row)
@@ -403,12 +459,143 @@ pub async fn pay_invoice(
     })
 }
 
+pub async fn has_dispensed_prescription(
+    pool: &SqlitePool,
+    visit_id: VisitId,
+) -> Result<bool, AppError> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM prescriptions WHERE visit_id = ?1 AND status = 'DISPENSED' LIMIT 1;",
+    )
+    .bind(visit_id.0)
+    .fetch_optional(pool)
+    .await?;
+    Ok(exists.is_some())
+}
+
+async fn restore_dispensed_prescription_on_void(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    visit_id: VisitId,
+    trimmed_reason: &str,
+    actor_id: UserId,
+    now: &str,
+) -> Result<Option<usize>, AppError> {
+    let rx_id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM prescriptions WHERE visit_id = ?1 AND status = 'DISPENSED' LIMIT 1;",
+    )
+    .bind(visit_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(rx_id) = rx_id else {
+        return Ok(None);
+    };
+
+    #[derive(FromRow)]
+    struct DispenseMovementRow {
+        medicine_id: i64,
+        batch_id: Option<i64>,
+        qty_delta: i64,
+    }
+
+    // Fetch only DISPENSE_OUT movements from the latest dispense cycle (anti-double-return).
+    let movements = sqlx::query_as::<_, DispenseMovementRow>(
+        "SELECT medicine_id, batch_id, qty_delta
+         FROM stock_movements
+         WHERE movement_type = 'DISPENSE_OUT'
+           AND reference_type = 'prescription'
+           AND reference_id = ?1
+           AND id > COALESCE(
+             (SELECT MAX(id) FROM stock_movements
+              WHERE movement_type = 'ADJUSTMENT_IN'
+                AND reference_type IN ('invoice_void_return', 'prescription')
+                AND reference_id = ?1),
+             0
+           )
+         ORDER BY id ASC;",
+    )
+    .bind(rx_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let item_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM prescription_items WHERE prescription_id = ?1;")
+            .bind(rx_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if item_count > 0 && movements.is_empty() {
+        return Err(AppError::Internal(
+            "Catatan mutasi penyerahan obat tidak ditemukan untuk retur stok.".to_string(),
+        ));
+    }
+
+    let movement_reason = format!("Retur obat pembatalan pembayaran (VOID): {trimmed_reason}");
+    for mv in &movements {
+        let batch_id = mv.batch_id.ok_or_else(|| {
+            AppError::Internal("Referensi batch pada mutasi penyerahan obat kosong.".to_string())
+        })?;
+        let restore_qty = mv
+            .qty_delta
+            .checked_neg()
+            .filter(|&q| q > 0)
+            .ok_or_else(|| {
+                AppError::Internal("Nilai mutasi retur stok tidak valid.".to_string())
+            })?;
+
+        let batch_upd = sqlx::query(
+            "UPDATE medicine_batches SET qty_remaining = qty_remaining + ?1 WHERE id = ?2;",
+        )
+        .bind(restore_qty)
+        .bind(batch_id)
+        .execute(&mut **tx)
+        .await?;
+        if batch_upd.rows_affected() != 1 {
+            return Err(AppError::Internal(
+                "Batch obat untuk retur stok tidak ditemukan.".to_string(),
+            ));
+        }
+
+        sqlx::query(
+            "INSERT INTO stock_movements (
+                medicine_id, batch_id, movement_type, qty_delta,
+                reference_type, reference_id, reason, created_by, created_at
+            )
+            VALUES (?1, ?2, 'ADJUSTMENT_IN', ?3, 'invoice_void_return', ?4, ?5, ?6, ?7);",
+        )
+        .bind(mv.medicine_id)
+        .bind(batch_id)
+        .bind(restore_qty)
+        .bind(rx_id)
+        .bind(&movement_reason)
+        .bind(actor_id.0)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let rx_upd = sqlx::query(
+        "UPDATE prescriptions
+         SET status = 'PENDING', dispensed_by = NULL, dispensed_at = NULL
+         WHERE id = ?1 AND status = 'DISPENSED';",
+    )
+    .bind(rx_id)
+    .execute(&mut **tx)
+    .await?;
+    if rx_upd.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Status resep berubah saat retur obat diproses. Silakan muat ulang halaman."
+                .to_string(),
+        ));
+    }
+
+    Ok(Some(movements.len()))
+}
+
 pub async fn void_invoice(
     pool: &SqlitePool,
     visit_id: VisitId,
     reason: &str,
+    return_stock: bool,
     actor_id: UserId,
-) -> Result<(), AppError> {
+) -> Result<VoidInvoiceResult, AppError> {
     let trimmed_reason = reason.trim();
     if trimmed_reason.is_empty() {
         return Err(AppError::Validation(
@@ -499,9 +686,27 @@ pub async fn void_invoice(
         ));
     }
 
+    let (next_visit_status, stock_returned, batches_restored) = if return_stock {
+        match restore_dispensed_prescription_on_void(
+            &mut tx,
+            visit_id,
+            trimmed_reason,
+            actor_id,
+            &now,
+        )
+        .await?
+        {
+            Some(count) => (VisitStatus::Examined, true, count),
+            None => (VisitStatus::Dispensed, false, 0),
+        }
+    } else {
+        (VisitStatus::Dispensed, false, 0)
+    };
+
     let visit_upd = sqlx::query(
-        "UPDATE visits SET status = 'DISPENSED', updated_at = ?1 WHERE id = ?2 AND status = 'PAID';",
+        "UPDATE visits SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'PAID';",
     )
+    .bind(next_visit_status.as_str())
     .bind(&now)
     .bind(visit_id.0)
     .execute(&mut *tx)
@@ -514,10 +719,17 @@ pub async fn void_invoice(
     }
 
     // Structured PHI-free summary: never store free-text reason in immutable audit_logs.
-    let summary = format!(
-        "Pembayaran {} dibatalkan untuk koreksi (metode={old_method}, total=Rp {}, diskon=Rp {}, bayar=Rp {}, kembali=Rp {}, kasir={old_cashier_label})",
-        inv.invoice_number, inv.total_amount, inv.discount_amount, inv.paid_amount, inv.change_amount
-    );
+    let summary = if stock_returned {
+        format!(
+            "Pembayaran {} dibatalkan untuk koreksi (metode={old_method}, total=Rp {}, diskon=Rp {}, bayar=Rp {}, kembali=Rp {}, kasir={old_cashier_label}, stock_returned=true, batches_restored={batches_restored})",
+            inv.invoice_number, inv.total_amount, inv.discount_amount, inv.paid_amount, inv.change_amount
+        )
+    } else {
+        format!(
+            "Pembayaran {} dibatalkan untuk koreksi (metode={old_method}, total=Rp {}, diskon=Rp {}, bayar=Rp {}, kembali=Rp {}, kasir={old_cashier_label})",
+            inv.invoice_number, inv.total_amount, inv.discount_amount, inv.paid_amount, inv.change_amount
+        )
+    };
     sqlx::query(
         "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, summary, created_at)
          VALUES (?1, 'INVOICE_VOID', 'invoice', ?2, ?3, ?4);",
@@ -530,7 +742,10 @@ pub async fn void_invoice(
     .await?;
 
     tx.commit().await?;
-    Ok(())
+    Ok(VoidInvoiceResult {
+        stock_returned,
+        batches_restored,
+    })
 }
 
 pub async fn list_service_tariffs(pool: &SqlitePool) -> Result<Vec<ServiceTariffRow>, AppError> {

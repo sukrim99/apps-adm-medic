@@ -397,11 +397,11 @@ async fn reports_page_respects_role_visibility() {
     assert_eq!(status, StatusCode::OK);
     let resep_html = String::from_utf8(body).unwrap();
     assert!(resep_html.contains("Laporan Kunjungan Pasien"));
-    assert!(resep_html.contains("Laporan Pendapatan Kasir"));
+    assert!(resep_html.contains("Detail Transaksi"));
     assert!(!resep_html.contains("Laporan Stok Obat"));
     assert!(!resep_html.contains("B-EXP-01"));
 
-    // Assistant: stock yes, visits & revenue no
+    // Assistant: full reports access matching Doctor (visits, revenue, stock, daily recap)
     let asisten_cookie = login(&app, "asisten").await;
     let (_h, status, body) = get_bytes(
         &app,
@@ -413,9 +413,9 @@ async fn reports_page_respects_role_visibility() {
     let asisten_html = String::from_utf8(body).unwrap();
     assert!(asisten_html.contains("Laporan Stok Obat"));
     assert!(asisten_html.contains("Paracetamol 500mg"));
-    assert!(!asisten_html.contains("Laporan Kunjungan Pasien"));
-    assert!(!asisten_html.contains("Laporan Pendapatan Kasir"));
-    assert!(!asisten_html.contains("Rp 175.000"));
+    assert!(asisten_html.contains("Laporan Kunjungan Pasien"));
+    assert!(asisten_html.contains("Detail Transaksi"));
+    assert!(asisten_html.contains("Rp 175.000"));
 }
 
 #[tokio::test]
@@ -535,14 +535,14 @@ async fn export_rbac_and_invalid_dates_are_enforced() {
     let resep_cookie = login(&app, "resep").await;
     let admin_cookie = login(&app, "admin").await;
 
-    // Assistant forbidden on visits & revenue exports
+    // Assistant allowed on revenue, visits, and stock exports (matches Doctor authority)
     let (_h, status, _b) = get_bytes(
         &app,
         "/reports/export?report_type=revenue&format=csv&start=2026-01-01&end=2026-01-31",
         &asisten_cookie,
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::OK);
 
     let (_h, status, _b) = get_bytes(
         &app,
@@ -550,7 +550,7 @@ async fn export_rbac_and_invalid_dates_are_enforced() {
         &asisten_cookie,
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::OK);
 
     // Assistant allowed on stock export
     let (_h, status, _b) = get_bytes(
@@ -699,6 +699,109 @@ async fn reports_page_shows_role_specific_primary_export_labels() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let asisten_html = String::from_utf8(body).unwrap();
-    assert!(asisten_html.contains("Ekspor Stok"));
-    assert!(!asisten_html.contains("Ekspor Pendapatan"));
+    assert!(asisten_html.contains("Ekspor Pendapatan"));
+}
+
+#[tokio::test]
+async fn reports_page_shows_detail_transaksi_controls_and_modal_endpoint() {
+    let (app, pool, admin_id) = setup().await;
+    seed_report_data(&pool, admin_id).await;
+
+    let inv1_id: i64 =
+        sqlx::query_scalar("SELECT id FROM invoices WHERE invoice_number = 'INV-20260110-001';")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Seed an UNPAID invoice to verify /reports/transactions/{id} only exposes PAID invoices
+    let now = now_wib();
+    let p1_id: i64 = sqlx::query_scalar("SELECT id FROM patients WHERE rm_number = 'RM-0001';")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let unpaid_visit_id: i64 = sqlx::query_scalar(
+        "INSERT INTO visits (visit_date, queue_number, patient_id, status, created_by, created_at, updated_at)
+         VALUES ('2026-01-25', 'A-099', ?1, 'DISPENSED', ?2, ?3, ?3) RETURNING id;",
+    )
+    .bind(p1_id)
+    .bind(admin_id)
+    .bind(&now)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let unpaid_inv_id: i64 = sqlx::query_scalar(
+        "INSERT INTO invoices (invoice_number, visit_id, subtotal, discount_amount, total_amount, paid_amount, change_amount, status, created_at)
+         VALUES ('INV-20260125-099', ?1, 30000, 0, 30000, 0, 0, 'UNPAID', ?2) RETURNING id;",
+    )
+    .bind(unpaid_visit_id)
+    .bind(&now)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let admin_cookie = login(&app, "admin").await;
+    let doctor_cookie = login(&app, "dokter").await;
+    let assistant_cookie = login(&app, "asisten").await;
+    let resep_cookie = login(&app, "resep").await;
+
+    // Reports index shows Detail Transaksi table, search, Excel export button, patient info & modal trigger
+    let (_h, status, body) = get_bytes(
+        &app,
+        "/reports?start=2026-01-01&end=2026-01-31",
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("Detail Transaksi"));
+    assert!(html.contains("id=\"tx-search\""));
+    assert!(html.contains("id=\"export-tx-excel-btn\""));
+    assert!(html.contains("Budi Santoso"));
+    assert!(html.contains("RM-0001"));
+    assert!(html.contains(&format!("/reports/transactions/{inv1_id}")));
+
+    // Unauthenticated request to transaction modal returns 401
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/reports/transactions/{inv1_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Roles with can_view_revenue_report() get 200 OK with service & medicine items + patient info
+    for (label, cookie) in [
+        ("admin", &admin_cookie),
+        ("dokter", &doctor_cookie),
+        ("asisten", &assistant_cookie),
+        ("resep", &resep_cookie),
+    ] {
+        let (_h, st, bytes) =
+            get_bytes(&app, &format!("/reports/transactions/{inv1_id}"), cookie).await;
+        assert_eq!(st, StatusCode::OK, "expected 200 OK for {label}");
+        let modal_html = String::from_utf8(bytes).unwrap();
+        assert!(modal_html.contains("INV-20260110-001"));
+        assert!(modal_html.contains("Budi Santoso"));
+        assert!(modal_html.contains("RM-0001"));
+        assert!(modal_html.contains("Konsultasi Dokter"));
+        assert!(modal_html.contains("Paracetamol"));
+        assert!(modal_html.contains("Rp 55.000"));
+        assert!(modal_html.contains("Cetak Struk"));
+    }
+
+    // UNPAID or non-existent invoice returns 404 Not Found
+    let (_h, unpaid_st, _) = get_bytes(
+        &app,
+        &format!("/reports/transactions/{unpaid_inv_id}"),
+        &admin_cookie,
+    )
+    .await;
+    assert_eq!(unpaid_st, StatusCode::NOT_FOUND);
+
+    let (_h, missing_st, _) = get_bytes(&app, "/reports/transactions/999999", &admin_cookie).await;
+    assert_eq!(missing_st, StatusCode::NOT_FOUND);
 }

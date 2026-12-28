@@ -5,7 +5,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::domain::{
-    format_date_short_id, format_gender_age, today_wib, PatientId, Role, VisitId, VisitStatus,
+    calculate_age_years, format_date_short_id, format_gender_age, today_wib, PatientId, Role,
+    VisitId, VisitStatus,
 };
 use crate::error::AppError;
 use crate::modules::patients_queue::repo;
@@ -23,6 +24,7 @@ pub struct SearchQuery {
 pub struct DetailQuery {
     baru: Option<String>,
     ok: Option<String>,
+    msg: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -30,7 +32,8 @@ pub struct PatientForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
     full_name: String,
-    birth_date: String,
+    birth_date: Option<String>,
+    age_years: Option<String>,
     gender: String,
     phone: Option<String>,
     address: Option<String>,
@@ -39,6 +42,14 @@ pub struct PatientForm {
     allergies: Option<String>,
     chief_complaint: Option<String>,
     register_visit: Option<String>,
+    confirm_duplicate: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct MergePatientForm {
+    #[serde(rename = "_csrf")]
+    csrf: Option<String>,
+    target_rm_number: String,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +65,12 @@ pub struct CancelVisitForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+pub struct DeleteVisitForm {
+    #[serde(rename = "_csrf")]
+    csrf: Option<String>,
 }
 
 struct PatientListItem {
@@ -102,6 +119,15 @@ struct PatientsRowsTemplate {
     can_register: bool,
 }
 
+struct DuplicateCandidateView {
+    patient_id: i64,
+    rm_number: String,
+    full_name: String,
+    age_display: String,
+    phone: String,
+    match_reason: String,
+}
+
 #[derive(Template)]
 #[template(path = "patients/new.html")]
 struct PatientNewTemplate {
@@ -109,13 +135,16 @@ struct PatientNewTemplate {
     flash_message: Option<FlashMessage>,
     form_error: Option<String>,
     full_name: String,
-    birth_date: String,
+    age_years: String,
     gender: String,
     phone: String,
     address: String,
     nik: String,
     blood_type: String,
     allergies: String,
+    chief_complaint: String,
+    duplicate_candidates: Vec<DuplicateCandidateView>,
+    confirm_duplicate: bool,
 }
 
 #[derive(Template)]
@@ -127,8 +156,8 @@ struct PatientDetailTemplate {
     patient_id: i64,
     rm_number: String,
     full_name: String,
-    birth_date: String,
-    birth_date_display: String,
+    age_years: String,
+    age_display: String,
     gender: String,
     gender_label: &'static str,
     phone: String,
@@ -139,8 +168,37 @@ struct PatientDetailTemplate {
     has_allergies: bool,
     can_edit: bool,
     can_view_emr_history: bool,
+    can_merge: bool,
+    merge_error: Option<String>,
     is_newly_created: bool,
     visits: Vec<VisitHistoryView>,
+}
+
+struct DetailRenderOptions {
+    status: StatusCode,
+    flash_message: Option<FlashMessage>,
+    form_error: Option<String>,
+    merge_error: Option<String>,
+    is_newly_created: bool,
+}
+
+fn resolve_birth_date_from_form(
+    age_years: Option<&str>,
+    birth_date: Option<&str>,
+    today: &str,
+) -> Result<String, AppError> {
+    let age_raw = age_years.map(str::trim).unwrap_or("");
+    if !age_raw.is_empty() {
+        return repo::parse_age_years_to_birth_date(age_raw, today);
+    }
+    let bd_raw = birth_date.map(str::trim).unwrap_or("");
+    if !bd_raw.is_empty() {
+        repo::validate_birth_date(bd_raw, today)?;
+        return Ok(bd_raw.to_string());
+    }
+    Err(AppError::Validation(
+        "Umur pasien (tahun) wajib diisi (0 sampai 150).".to_string(),
+    ))
 }
 
 fn to_patient_items(rows: Vec<repo::PatientListRow>, today: &str) -> Vec<PatientListItem> {
@@ -232,13 +290,16 @@ pub async fn patient_new_page(
         flash_message: None,
         form_error: None,
         full_name: String::new(),
-        birth_date: String::new(),
+        age_years: String::new(),
         gender: "L".to_string(),
         phone: String::new(),
         address: String::new(),
         nik: String::new(),
         blood_type: String::new(),
         allergies: String::new(),
+        chief_complaint: String::new(),
+        duplicate_candidates: Vec::new(),
+        confirm_duplicate: false,
     })
     .into_response())
 }
@@ -260,56 +321,160 @@ pub async fn patient_create(
     )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
+    let today = today_wib();
     let full_name = form.full_name.trim().to_string();
-    let birth_date = form.birth_date.trim().to_string();
+    let age_years_raw = form.age_years.as_deref().unwrap_or("").trim().to_string();
     let gender_raw = form.gender.trim().to_string();
     let phone = form.phone.unwrap_or_default().trim().to_string();
     let address = form.address.unwrap_or_default().trim().to_string();
     let nik_clean = form.nik.unwrap_or_default().trim().to_string();
     let blood_type = form.blood_type.unwrap_or_default().trim().to_string();
     let allergies = form.allergies.unwrap_or_default().trim().to_string();
+    let chief_complaint = form.chief_complaint.unwrap_or_default().trim().to_string();
 
-    let validation_err = if full_name.is_empty() {
-        Some("Nama lengkap pasien wajib diisi.".to_string())
-    } else if let Err(AppError::Validation(msg)) =
-        repo::validate_birth_date(&birth_date, &today_wib())
-    {
-        Some(msg)
-    } else if let Err(AppError::Validation(msg)) = repo::validate_gender(&gender_raw) {
-        Some(msg)
-    } else {
-        None
-    };
-
-    if let Some(msg) = validation_err {
+    if full_name.is_empty() {
         let clinic_name = load_clinic_name(&state.pool).await?;
         return Ok((
             StatusCode::BAD_REQUEST,
             HtmlTemplate(PatientNewTemplate {
                 shell: ShellContext::from_user(clinic_name, &user, "patients"),
                 flash_message: None,
-                form_error: Some(msg),
+                form_error: Some("Nama lengkap pasien wajib diisi.".to_string()),
                 full_name,
-                birth_date,
+                age_years: age_years_raw,
                 gender: gender_raw,
                 phone,
                 address,
                 nik: nik_clean,
                 blood_type,
                 allergies,
+                chief_complaint,
+                duplicate_candidates: Vec::new(),
+                confirm_duplicate: false,
             }),
         )
             .into_response());
     }
 
-    let gender = repo::validate_gender(&gender_raw)?;
+    let birth_date = match resolve_birth_date_from_form(
+        form.age_years.as_deref(),
+        form.birth_date.as_deref(),
+        &today,
+    ) {
+        Ok(bd) => bd,
+        Err(AppError::Validation(msg)) => {
+            let clinic_name = load_clinic_name(&state.pool).await?;
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                HtmlTemplate(PatientNewTemplate {
+                    shell: ShellContext::from_user(clinic_name, &user, "patients"),
+                    flash_message: None,
+                    form_error: Some(msg),
+                    full_name,
+                    age_years: age_years_raw,
+                    gender: gender_raw,
+                    phone,
+                    address,
+                    nik: nik_clean,
+                    blood_type,
+                    allergies,
+                    chief_complaint,
+                    duplicate_candidates: Vec::new(),
+                    confirm_duplicate: false,
+                }),
+            )
+                .into_response());
+        }
+        Err(err) => return Err(err),
+    };
+
+    let gender = match repo::validate_gender(&gender_raw) {
+        Ok(g) => g,
+        Err(AppError::Validation(msg)) => {
+            let clinic_name = load_clinic_name(&state.pool).await?;
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                HtmlTemplate(PatientNewTemplate {
+                    shell: ShellContext::from_user(clinic_name, &user, "patients"),
+                    flash_message: None,
+                    form_error: Some(msg),
+                    full_name,
+                    age_years: age_years_raw,
+                    gender: gender_raw,
+                    phone,
+                    address,
+                    nik: nik_clean,
+                    blood_type,
+                    allergies,
+                    chief_complaint,
+                    duplicate_candidates: Vec::new(),
+                    confirm_duplicate: false,
+                }),
+            )
+                .into_response());
+        }
+        Err(err) => return Err(err),
+    };
+
+    let age_years_display = if !age_years_raw.is_empty() {
+        age_years_raw
+    } else {
+        calculate_age_years(&birth_date, &today)
+            .map(|a| a.to_string())
+            .unwrap_or_default()
+    };
+
+    if form.confirm_duplicate.as_deref() != Some("1") {
+        let candidates =
+            repo::find_possible_duplicate_patients(&state.pool, &full_name, &birth_date, &phone)
+                .await?;
+        if !candidates.is_empty() {
+            let clinic_name = load_clinic_name(&state.pool).await?;
+            let duplicate_candidates = candidates
+                .into_iter()
+                .map(|c| {
+                    let age_display = calculate_age_years(&c.birth_date, &today)
+                        .map(|a| format!("{a} thn"))
+                        .unwrap_or_else(|| "-".to_string());
+                    DuplicateCandidateView {
+                        patient_id: c.patient_id,
+                        rm_number: c.rm_number,
+                        full_name: c.full_name,
+                        age_display,
+                        phone: c.phone,
+                        match_reason: c.match_reason,
+                    }
+                })
+                .collect();
+            return Ok((
+                StatusCode::OK,
+                HtmlTemplate(PatientNewTemplate {
+                    shell: ShellContext::from_user(clinic_name, &user, "patients"),
+                    flash_message: None,
+                    form_error: None,
+                    full_name,
+                    age_years: age_years_display,
+                    gender: gender.to_string(),
+                    phone,
+                    address,
+                    nik: nik_clean,
+                    blood_type,
+                    allergies,
+                    chief_complaint,
+                    duplicate_candidates,
+                    confirm_duplicate: true,
+                }),
+            )
+                .into_response());
+        }
+    }
+
     let nik_opt = if nik_clean.is_empty() {
         None
     } else {
         Some(nik_clean.as_str())
     };
     let should_register_visit = form.register_visit.as_deref() == Some("1");
-    let chief_complaint = form.chief_complaint.unwrap_or_default().trim().to_string();
     let patient_input = repo::PatientInput {
         nik: nik_opt,
         full_name: &full_name,
@@ -325,7 +490,7 @@ pub async fn patient_create(
         match repo::create_patient_and_visit(
             &state.pool,
             patient_input,
-            &today_wib(),
+            &today,
             &chief_complaint,
             user.user_id,
         )
@@ -341,13 +506,16 @@ pub async fn patient_create(
                         flash_message: None,
                         form_error: Some(msg),
                         full_name,
-                        birth_date,
+                        age_years: age_years_display,
                         gender: gender.to_string(),
                         phone,
                         address,
                         nik: nik_clean,
                         blood_type,
                         allergies,
+                        chief_complaint,
+                        duplicate_candidates: Vec::new(),
+                        confirm_duplicate: false,
                     }),
                 )
                     .into_response());
@@ -371,13 +539,16 @@ pub async fn patient_create(
                     flash_message: None,
                     form_error: Some(msg),
                     full_name,
-                    birth_date,
+                    age_years: age_years_display,
                     gender: gender.to_string(),
                     phone,
                     address,
                     nik: nik_clean,
                     blood_type,
                     allergies,
+                    chief_complaint,
+                    duplicate_candidates: Vec::new(),
+                    confirm_duplicate: false,
                 }),
             )
                 .into_response())
@@ -390,10 +561,7 @@ async fn render_detail(
     state: &AppState,
     user: &AuthUser,
     patient_id: PatientId,
-    status: StatusCode,
-    flash_message: Option<FlashMessage>,
-    form_error: Option<String>,
-    is_newly_created: bool,
+    opts: DetailRenderOptions,
 ) -> Result<Response, AppError> {
     let patient = repo::get_patient(&state.pool, patient_id)
         .await?
@@ -418,24 +586,33 @@ async fn render_detail(
     }
 
     let has_allergies = !patient.allergies.trim().is_empty();
-    let birth_date_display = format_date_short_id(&patient.birth_date);
+    let today = today_wib();
+    let computed_age = calculate_age_years(&patient.birth_date, &today);
+    let age_years = computed_age.map(|a| a.to_string()).unwrap_or_default();
+    let age_display = computed_age
+        .map(|a| format!("{a} thn"))
+        .unwrap_or_else(|| "-".to_string());
     let gender_label = if patient.gender == "P" {
         "Perempuan"
     } else {
         "Laki-laki"
     };
+    let can_merge = match user.role {
+        Role::Admin => true,
+        Role::Receptionist | Role::Assistant | Role::Doctor => false,
+    };
 
     Ok((
-        status,
+        opts.status,
         HtmlTemplate(PatientDetailTemplate {
             shell: ShellContext::from_user(clinic_name, user, "patients"),
-            flash_message,
-            form_error,
+            flash_message: opts.flash_message,
+            form_error: opts.form_error,
             patient_id: patient.id,
             rm_number: patient.rm_number,
             full_name: patient.full_name,
-            birth_date: patient.birth_date,
-            birth_date_display,
+            age_years,
+            age_display,
             gender: patient.gender,
             gender_label,
             phone: patient.phone,
@@ -446,7 +623,9 @@ async fn render_detail(
             has_allergies,
             can_edit: user.role.can_register_patient(),
             can_view_emr_history: user.role.can_view_emr_history(),
-            is_newly_created,
+            can_merge,
+            merge_error: opts.merge_error,
+            is_newly_created: opts.is_newly_created,
             visits,
         }),
     )
@@ -470,6 +649,12 @@ pub async fn patient_detail(
             kind: "success",
             text: "Biodata pasien berhasil diperbarui.".to_string(),
         })
+    } else if query.msg.as_deref() == Some("merged") {
+        Some(FlashMessage {
+            kind: "success",
+            text: "Data pasien duplikat berhasil digabungkan secara utuh ke Nomor RM ini."
+                .to_string(),
+        })
     } else {
         None
     };
@@ -477,12 +662,71 @@ pub async fn patient_detail(
         &state,
         &user,
         PatientId(id),
-        StatusCode::OK,
-        flash,
-        None,
-        is_new,
+        DetailRenderOptions {
+            status: StatusCode::OK,
+            flash_message: flash,
+            form_error: None,
+            merge_error: None,
+            is_newly_created: is_new,
+        },
     )
     .await
+}
+
+pub async fn patient_merge(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Form(form): Form<MergePatientForm>,
+) -> Result<Response, AppError> {
+    require_role(&user, &[Role::Admin])?;
+    verify_csrf(&user, &headers, form.csrf.as_deref())?;
+
+    match repo::merge_patients_atomic(
+        &state.pool,
+        PatientId(id),
+        &form.target_rm_number,
+        user.user_id,
+    )
+    .await
+    {
+        Ok(res) => Ok(
+            Redirect::to(&format!("/patients/{}?msg=merged", res.target_patient_id))
+                .into_response(),
+        ),
+        Err(AppError::Validation(msg)) => {
+            render_detail(
+                &state,
+                &user,
+                PatientId(id),
+                DetailRenderOptions {
+                    status: StatusCode::BAD_REQUEST,
+                    flash_message: None,
+                    form_error: None,
+                    merge_error: Some(msg),
+                    is_newly_created: false,
+                },
+            )
+            .await
+        }
+        Err(AppError::NotFound(msg)) => {
+            render_detail(
+                &state,
+                &user,
+                PatientId(id),
+                DetailRenderOptions {
+                    status: StatusCode::NOT_FOUND,
+                    flash_message: None,
+                    form_error: None,
+                    merge_error: Some(msg),
+                    is_newly_created: false,
+                },
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub async fn patient_edit(
@@ -503,8 +747,12 @@ pub async fn patient_edit(
     )?;
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
+    let existing = repo::get_patient(&state.pool, PatientId(id))
+        .await?
+        .ok_or_else(|| AppError::NotFound("Data pasien tidak ditemukan.".to_string()))?;
+
+    let today = today_wib();
     let full_name = form.full_name.trim().to_string();
-    let birth_date = form.birth_date.trim().to_string();
     let gender_raw = form.gender.trim().to_string();
     let phone = form.phone.unwrap_or_default().trim().to_string();
     let address = form.address.unwrap_or_default().trim().to_string();
@@ -517,25 +765,48 @@ pub async fn patient_edit(
             &state,
             &user,
             PatientId(id),
-            StatusCode::BAD_REQUEST,
-            None,
-            Some("Nama lengkap pasien wajib diisi.".to_string()),
-            false,
+            DetailRenderOptions {
+                status: StatusCode::BAD_REQUEST,
+                flash_message: None,
+                form_error: Some("Nama lengkap pasien wajib diisi.".to_string()),
+                merge_error: None,
+                is_newly_created: false,
+            },
         )
         .await;
     }
-    if let Err(AppError::Validation(msg)) = repo::validate_birth_date(&birth_date, &today_wib()) {
-        return render_detail(
-            &state,
-            &user,
-            PatientId(id),
-            StatusCode::BAD_REQUEST,
-            None,
-            Some(msg),
-            false,
-        )
-        .await;
-    }
+    let computed_birth_date = match resolve_birth_date_from_form(
+        form.age_years.as_deref(),
+        form.birth_date.as_deref(),
+        &today,
+    ) {
+        Ok(bd) => bd,
+        Err(AppError::Validation(msg)) => {
+            return render_detail(
+                &state,
+                &user,
+                PatientId(id),
+                DetailRenderOptions {
+                    status: StatusCode::BAD_REQUEST,
+                    flash_message: None,
+                    form_error: Some(msg),
+                    merge_error: None,
+                    is_newly_created: false,
+                },
+            )
+            .await;
+        }
+        Err(err) => return Err(err),
+    };
+    let age_raw = form.age_years.as_deref().map(str::trim).unwrap_or("");
+    let birth_date = if !age_raw.is_empty()
+        && age_raw.parse::<i64>().ok().is_some_and(|submitted| {
+            calculate_age_years(&existing.birth_date, &today) == Some(submitted)
+        }) {
+        existing.birth_date
+    } else {
+        computed_birth_date
+    };
     let gender = match repo::validate_gender(&gender_raw) {
         Ok(g) => g,
         Err(AppError::Validation(msg)) => {
@@ -543,10 +814,13 @@ pub async fn patient_edit(
                 &state,
                 &user,
                 PatientId(id),
-                StatusCode::BAD_REQUEST,
-                None,
-                Some(msg),
-                false,
+                DetailRenderOptions {
+                    status: StatusCode::BAD_REQUEST,
+                    flash_message: None,
+                    form_error: Some(msg),
+                    merge_error: None,
+                    is_newly_created: false,
+                },
             )
             .await;
         }
@@ -582,10 +856,13 @@ pub async fn patient_edit(
                 &state,
                 &user,
                 PatientId(id),
-                StatusCode::CONFLICT,
-                None,
-                Some(msg),
-                false,
+                DetailRenderOptions {
+                    status: StatusCode::CONFLICT,
+                    flash_message: None,
+                    form_error: Some(msg),
+                    merge_error: None,
+                    is_newly_created: false,
+                },
             )
             .await
         }
@@ -650,4 +927,26 @@ pub async fn visit_cancel(
 
     repo::cancel_visit(&state.pool, VisitId(id), reason, user.user_id).await?;
     Ok(Redirect::to("/?msg=cancelled").into_response())
+}
+
+pub async fn visit_delete(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Form(form): Form<DeleteVisitForm>,
+) -> Result<Response, AppError> {
+    require_role(
+        &user,
+        &[
+            Role::Admin,
+            Role::Doctor,
+            Role::Assistant,
+            Role::Receptionist,
+        ],
+    )?;
+    verify_csrf(&user, &headers, form.csrf.as_deref())?;
+
+    repo::delete_cancelled_visit(&state.pool, VisitId(id), user.user_id).await?;
+    Ok(Redirect::to("/?msg=deleted").into_response())
 }

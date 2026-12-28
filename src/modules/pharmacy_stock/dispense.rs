@@ -1,5 +1,5 @@
 use askama::Template;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -20,9 +20,25 @@ use crate::web::{load_clinic_name, AppState, FlashMessage, ShellContext};
 const DISPENSE_ROLES: [Role; 3] = [Role::Admin, Role::Assistant, Role::Doctor];
 
 #[derive(Deserialize)]
+pub struct DispenseQuery {
+    msg: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct DispenseForm {
     #[serde(rename = "_csrf")]
     csrf: Option<String>,
+}
+
+fn flash_from_code(code: Option<&str>) -> Option<FlashMessage> {
+    match code {
+        Some("dispensed") => Some(FlashMessage {
+            kind: "success",
+            text: "Obat berhasil diserahkan & stok terpotong otomatis (FEFO). Pasien siap menuju Kasir."
+                .to_string(),
+        }),
+        _ => None,
+    }
 }
 
 pub struct PendingPrescriptionView {
@@ -43,6 +59,7 @@ pub struct DispenseItemView {
     pub dosage_instruction: String,
     pub available_stock: i64,
     pub is_short: bool,
+    pub is_low_stock: bool,
     pub batch_plan: String,
 }
 
@@ -123,6 +140,7 @@ struct PrescriptionItemRow {
     unit: String,
     qty: i64,
     dosage_instruction: String,
+    min_stock: i64,
 }
 
 #[derive(Debug, FromRow)]
@@ -232,6 +250,13 @@ pub async fn restore_dispensed_stock_on_cancel(
                  WHERE movement_type = 'DISPENSE_OUT'
                    AND reference_type = 'prescription'
                    AND reference_id = ?1
+                   AND id > COALESCE(
+                     (SELECT MAX(id) FROM stock_movements
+                      WHERE movement_type = 'ADJUSTMENT_IN'
+                        AND reference_type IN ('invoice_void_return', 'prescription')
+                        AND reference_id = ?1),
+                     0
+                   )
                  ORDER BY id ASC;",
             )
             .bind(rx.id)
@@ -383,7 +408,7 @@ async fn execute_fefo_dispense(
     }
 
     let items = sqlx::query_as::<_, PrescriptionItemRow>(
-        "SELECT pi.medicine_id, m.name AS medicine_name, m.unit, pi.qty, pi.dosage_instruction
+        "SELECT pi.medicine_id, m.name AS medicine_name, m.unit, pi.qty, pi.dosage_instruction, m.min_stock
          FROM prescription_items pi
          INNER JOIN medicines m ON m.id = pi.medicine_id
          WHERE pi.prescription_id = ?1
@@ -567,7 +592,7 @@ async fn load_dispense_detail(
     };
 
     let raw_items = sqlx::query_as::<_, PrescriptionItemRow>(
-        "SELECT pi.medicine_id, m.name AS medicine_name, m.unit, pi.qty, pi.dosage_instruction
+        "SELECT pi.medicine_id, m.name AS medicine_name, m.unit, pi.qty, pi.dosage_instruction, m.min_stock
          FROM prescription_items pi
          INNER JOIN medicines m ON m.id = pi.medicine_id
          WHERE pi.prescription_id = ?1
@@ -641,6 +666,7 @@ async fn load_dispense_detail(
             dosage_instruction: item.dosage_instruction,
             available_stock,
             is_short,
+            is_low_stock: available_stock <= item.min_stock,
             batch_plan,
         });
     }
@@ -749,9 +775,24 @@ async fn render_dispense_detail(
         .into_response())
 }
 
+async fn find_next_pending_visit_id(pool: &SqlitePool) -> Result<Option<i64>, AppError> {
+    let next: Option<i64> = sqlx::query_scalar(
+        "SELECT v.id
+         FROM prescriptions p
+         INNER JOIN visits v ON v.id = p.visit_id
+         WHERE p.status = 'PENDING' AND v.status = 'EXAMINED'
+         ORDER BY p.created_at ASC, v.id ASC
+         LIMIT 1;",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(next)
+}
+
 pub async fn dispense_list(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<DispenseQuery>,
 ) -> Result<Response, AppError> {
     require_role(&user, &DISPENSE_ROLES)?;
 
@@ -760,7 +801,7 @@ pub async fn dispense_list(
 
     Ok(HtmlTemplate(DispenseListTemplate {
         shell: ShellContext::from_user(clinic_name, &user, "pharmacy"),
-        flash_message: None,
+        flash_message: flash_from_code(query.msg.as_deref()),
         items,
         selected,
     })
@@ -771,9 +812,18 @@ pub async fn dispense_detail(
     State(state): State<AppState>,
     user: AuthUser,
     Path(visit_id): Path<i64>,
+    Query(query): Query<DispenseQuery>,
 ) -> Result<Response, AppError> {
     require_role(&user, &DISPENSE_ROLES)?;
-    render_dispense_detail(&state, &user, VisitId(visit_id), StatusCode::OK, None, None).await
+    render_dispense_detail(
+        &state,
+        &user,
+        VisitId(visit_id),
+        StatusCode::OK,
+        flash_from_code(query.msg.as_deref()),
+        None,
+    )
+    .await
 }
 
 pub async fn dispense_submit(
@@ -787,7 +837,13 @@ pub async fn dispense_submit(
     verify_csrf(&user, &headers, form.csrf.as_deref())?;
 
     match execute_fefo_dispense(&state.pool, VisitId(visit_id), user.user_id).await {
-        Ok(()) => Ok(Redirect::to("/?msg=dispensed").into_response()),
+        Ok(()) => {
+            let target = match find_next_pending_visit_id(&state.pool).await? {
+                Some(next_visit_id) => format!("/pharmacy/dispense/{next_visit_id}?msg=dispensed"),
+                None => "/pharmacy/dispense?msg=dispensed".to_string(),
+            };
+            Ok(Redirect::to(&target).into_response())
+        }
         Err(AppError::Conflict(msg)) => {
             render_dispense_detail(
                 &state,
