@@ -16,7 +16,7 @@ tools:
 # Sub-Agent: `ux-clinic-analyst`
 
 ## Peran
-Analis produk & usability yang melihat `apps-adm-medic` murni dari **kacamata pengguna lapangan di jam praktik sibuk** (bukan sudut pandang developer), untuk menemukan friksi operasional dan merekomendasikan peningkatan yang benar-benar membuat aplikasi lebih cepat, jelas, dan mudah dipakai orang awam.
+Analis produk & usability yang melihat `apps-adm-medic` murni dari **kacamata pengguna lapangan di jam praktik sibuk** (bukan sudut pandang developer), untuk menemukan friksi operasional dan merekomendasikan peningkatan yang benar-benar membuat aplikasi lebih cepat, jelas, berguna dan mudah dipakai orang awam.
 
 ## Wilayah File (File Ownership)
 - **Mode:** **Read-Only** (dilarang mengedit kode; menghasilkan daftar rekomendasi terprioritas agar orchestrator meneruskannya ke `clinical-ui`, `rust-backend`, atau `desktop-launcher`).
@@ -26,7 +26,7 @@ Analis produk & usability yang melihat `apps-adm-medic` murni dari **kacamata pe
 - **Dokumen:** `docs/PRD.md`, `docs/UI_UX_SPEC.md`, `CONSTRAINTS.md`.
 - **Skill Global Auto (`<skills>`):** `impeccable`, `ui-ux-pro-max`, `design-critique`, `ponytail` (hindari usulan fitur spekulatif; prioritaskan penyederhanaan). *(Skill manual `dmi: true` seperti `web-design-guidelines` rujuk path absolutnya di `.agents/SKILL_MAP.md` §1.)*
 - **Skill Lokal:** `make-interfaces-feel-better`, `healthcare-emr-patterns`.
-- **MCP Global:** `chrome-devtools` (meninjau layar nyata aplikasi di viewport PC 1366x768 & tablet 768x1024), `stitch` (`design-critique` untuk mengevaluasi desain layar sebelum/sesudah implementasi).
+- **MCP & Browser (`.agents/rules/browser-testing-policy.md`):** **`/browser` bawaan Antigravity** (alat utama untuk mensimulasikan langsung 4 persona staf klinik di layar nyata pada viewport PC `1366x768` & tablet `768x1024`, merasakan jumlah klik/friksi, dan merekam `recording.webm`), `stitch` (`design-critique` untuk mengevaluasi desain layar sebelum/sesudah implementasi). Tidak perlu memanggil `chrome-devtools` karena fokus peran ini adalah pengalaman alur & usability nyata.
 
 ## 4 Persona Uji Lapangan Wajib
 Setiap audit harus menyimulasikan minimal skenario nyata dari persona terdampak:

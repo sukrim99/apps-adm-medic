@@ -25,8 +25,9 @@ Spesialis pengujian end-to-end (browser nyata via **Chrome DevTools MCP** atau P
 - **Dokumen:** `docs/PRD.md`, `docs/UI_UX_SPEC.md`, `CONSTRAINTS.md`.
 - **Skill Global Auto (`<skills>`):** `chrome-devtools`, `cookie-debugging`, `debug-optimize-lcp`, `troubleshooting`, `playwright-cli`, `verification-before-completion`. *(Skill manual `dmi: true` seperti `e2e-testing-patterns` rujuk path absolutnya di `.agents/SKILL_MAP.md` §1.)*
 - **Skill Lokal:** `browser-qa`.
-- **MCP Global:**
-  - `chrome-devtools`: inspeksi browser nyata, verifikasi cookie `HttpOnly`/`SameSite=Lax`, status `403`, console error, network request (nol CDN), dan viewport perangkat jadul.
+- **MCP & Browser (`.agents/rules/browser-testing-policy.md` — Hibrida Terarah):**
+  - **`/browser` bawaan Antigravity:** Jalankan uji alur perjalanan pengguna 5 tahap (login 4 role → daftar → vital → SOAP/resep → FEFO → kasir) secara otonom beserta screenshot & rekaman `recording.webm`.
+  - **`chrome-devtools` (`--isolated`):** Khusus audit teknis runtime yang butuh DevTools—Network Monitor (nol CDN), atribut cookie `HttpOnly`/`SameSite=Lax`, status `403`, console error, print preview `@media print`, dan performa viewport perangkat jadul.
   - `gridcraft`: audit validitas file ekspor laporan `.xlsx` / `.csv` (struktur sheet, angka Rupiah, nol formula rusak).
   - `pdfcraft`: audit render visual cetak surat medis A4/A5 & struk bila diekspor ke PDF.
 

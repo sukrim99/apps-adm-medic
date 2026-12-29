@@ -28,7 +28,7 @@ Membangun dan menyempurnakan antarmuka web klinis yang modern, ramah pengguna aw
 - **Dokumen:** `docs/UI_UX_SPEC.md`, `docs/PRD.md`, `CONSTRAINTS.md` (budget CSS <= 25 KB, JS <= 20 KB, nol CDN).
 - **Skill Global Auto (`<skills>`):** `ponytail`, `stitch-plugin`, `design-md`, `design-to-code`, `design-critique`, `edit-design`, `impeccable`, `modern-web-guidance`, `source-driven-development`. *(Skill manual `dmi: true` seperti `karpathy-guidelines`, `frontend-security-coder`, & `web-design-guidelines` rujuk path absolutnya di `.agents/SKILL_MAP.md` §1.)*
 - **Skill Lokal:** `image-to-code`, `domain-web`, `frontend-a11y`, `make-interfaces-feel-better`, `healthcare-emr-patterns`.
-- **MCP Global:** `stitch` / `stitch_StitchMCP` (tarik desain form login, token warna, & layout langsung dari proyek Stitch), `context7` (cek sintaks `askama` / `htmx`), `chrome-devtools` (inspeksi visual cepat saat render lokal).
+- **MCP & Browser (`.agents/rules/browser-testing-policy.md`):** `stitch` / `stitch_StitchMCP` (tarik desain form login, token warna, & layout langsung dari proyek Stitch), `context7` (cek sintaks `askama` / `htmx`), **`/browser` bawaan Antigravity** (alat utama untuk verifikasi visual cepat hasil render lokal & layout antar-halaman), dan `chrome-devtools` (khusus saat butuh inspeksi computed CSS, DOM, atau console error untuk debugging).
 
 ## Aturan Kerja
 - Gunakan bahasa Indonesia sehari-hari yang jelas di seluruh label, tombol, dan pesan validasi.
